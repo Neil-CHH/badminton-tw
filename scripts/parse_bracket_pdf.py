@@ -71,15 +71,29 @@ LABEL = re.compile(r"^Q?#\d+$")
 TIME = re.compile(r"^\d{1,2}:\d{2}$")
 GAME = re.compile(r"^(\d{1,3})-(\d{1,3})$")
 DUR = re.compile(r"^(Ret\.)?\d+'$")
-DATE = re.compile(r"^(\d{1,2})/(\d{1,2})$")
+# 日期偶爾帶註記:「10/26(順延)」(299324 颱風順延)。不認的話整列日期都抓不到,
+# 切線退回預設高度,把第 1 號座位切掉。
+DATE = re.compile(r"^(\d{1,2})/(\d{1,2})(?:[(（][^)）]*[)）])?$")
 SEED = re.compile(r"\[\d+(/\d+)?\]")
 QOUT = re.compile(r"^Q\d+$")
 INT = re.compile(r"^\d+$")
 WINS = re.compile(r"(\d+)勝$")
+# 小籤的名額:「121勝」= 第 121 場的勝方、「29敗」= 第 29 場的敗方(取八名的名次賽頁)
+SLOT = re.compile(r"(\d+)(勝|敗)$")
+# 同名選手的區別註記:「洪采璿(大墩)」(251115)。存進去就是搜不到的名字;
+# 勝方欄只印「洪采璿」,不剝也對不上
+# 右括號被欄寬截掉時只剩「李承祐(西」(285270),同樣是註記
+NOTE = re.compile(r"[(（][一-鿿]{1,4}(?:[)）]|$)")
+# 名次賽節點旁印的「第1、2名」「第3、4名」不是勝方姓名
+PLACE_NOTE = re.compile(r"第[\d一二三四五六七八九十]+、[\d一二三四五六七八九十]+名")
+# 罕用字後面的注音:「古子頊(ㄒㄩˋ)」「王姮(ㄏㄥˊ)又」(299324)。會內賽那頁欄寬較窄,
+# 常被截成「王姮(ㄏㄥ」—— 右括號與後面的字都不見了,所以括號可以沒收尾。
+BOPOMOFO = re.compile(r"[(（][\u3100-\u312F\u31A0-\u31BF\u02C7\u02CA\u02CB\u02D9]+(?:[)）]|$)")
 # 比分列會出現的東西(含主辦打錯的變形),用來把它們跟勝方姓名分開
 SCORE_LIKE = re.compile(
     r"^(\d{1,3}\+?-\d{1,3}|\d+'|Ret\.?\S*|DNS|w\.?o\.?|\d{3,4})$", re.I)
-WIN_JUNK = ("還有決賽", "第一、二名")
+# 勝方旁的賽務備註(全大運區賽:資格賽最後一輪勝方旁印「還有比賽」「可參加會內賽」)
+WIN_JUNK = ("還有決賽", "第一、二名", "還有比賽", "可參加會內賽")
 HEADER_RE = re.compile(r"\d+、\s*(\S+?(?:團體組|團體賽|單打|雙打))")
 DECLARED_RE = re.compile(r"(\d+)\s*(隊|人|組)\s*[，,]\s*(\d+)\s*場")
 OFFICIAL_NAME = re.compile(r"^\S{0,8}?(男子|女子|男生|女生)\S{0,10}?(組|單打|雙打)$")
@@ -113,25 +127,32 @@ def group_key(name):
     s = (name or "").replace("臺", "台")
     sex = "男" if "男" in s else ("女" if "女" in s else "")
     ev = "雙" if "雙" in s else ("單" if "單" in s else "團")
-    core = re.sub(r"男子|女子|男生|女生|男|女|單打|雙打|混合|團體組|團體賽|團體|組", "", s)
+    # 「個人」:全大運會內賽頁首寫「公開男生個人單打」,既有組名是「公開男生單打」
+    core = re.sub(r"男子|女子|男生|女生|男|女|單打|雙打|混合|團體組|團體賽|團體|個人|組", "", s)
     return sex, ev, core
 
 
-def good_game(a, b):
+# 計分制:(一局幾分, 封頂)。115 年起部分賽事改 15 分制(299324 國高中盃:15-13、16-14),
+# 只認 21 分制會讓 825 場的比分全數讀不出。一場比賽的各局要落在同一套制度裡。
+SYSTEMS = ((21, 30), (15, 21))
+
+
+def good_game(a, b, pts=21, cap=30):
     hi, lo = max(a, b), min(a, b)
-    return (hi == 21 and lo <= 19) or (21 < hi <= 30 and hi - lo == 2) or (hi == 30 and lo == 29)
+    return (hi == pts and lo <= pts - 2) or (pts < hi <= cap and hi - lo == 2) or (hi == cap and lo == cap - 1)
 
 
-def fix_game(tok):
+def fix_game(tok, pts=21, cap=30):
     """「21-16」→(21,16)。主辦多按一個 2(212-16、221-15、19-221)時去掉重複的 2,
     還原後合法才採用。回傳 ((勝方分, 敗方分), 是否還原) 或 (None, False)。"""
     m = GAME.match(tok)
-    if m and good_game(int(m.group(1)), int(m.group(2))):
+    if m and good_game(int(m.group(1)), int(m.group(2)), pts, cap):
         return (int(m.group(1)), int(m.group(2))), False
-    for a, b in (("212-", "21-"), ("221-", "21-"), ("-221", "-21"), ("-212", "-21")):
+    for a, b in (("212-", "21-"), ("221-", "21-"), ("-221", "-21"), ("-212", "-21"),
+                 ("115-", "15-"), ("-115", "-15"), ("151-", "15-"), ("-151", "-15")):
         if a in tok:
             m = GAME.match(tok.replace(a, b, 1))
-            if m and good_game(int(m.group(1)), int(m.group(2))):
+            if m and good_game(int(m.group(1)), int(m.group(2)), pts, cap):
                 return (int(m.group(1)), int(m.group(2))), True
     return None, False
 
@@ -147,8 +168,23 @@ def split_labels(ws, chars):
     out = []
     for w in ws:
         m = _GLUED.match(w[4])
+        old = not m and _OLD_GLUED.match(w[4])
+        if old:
+            # 舊範本(全大運區賽)的「【70】鍾嘉軒」:同樣用逐字座標切,標籤換成「#70」
+            cs = sorted([bb for bb, ch in chars if ch.strip()
+                         and w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
+                         and w[1] - 1 <= (bb[1] + bb[3]) / 2 <= w[3] + 1], key=lambda bb: bb[0])
+            k = len(old.group(1)) + 2
+            if len(cs) == len(w[4]):
+                out.append((w[0], w[1], cs[k - 1][2], w[3], f"#{old.group(1)}") + tuple(w[5:]))
+                out.append((cs[k][0], w[1], w[2], w[3], old.group(2)) + tuple(w[5:]))
+                continue
         if not m:
             out.append(w)
+            continue
+        if m.group(2) in ("勝", "敗"):
+            # 「#121勝」是小籤的名額(755276 全大運),不是標籤+勝方;去掉 # 交給 SLOT 認
+            out.append(tuple(w[:4]) + (w[4][1:],) + tuple(w[5:]))
             continue
         cs = sorted([bb for bb, ch in chars if ch.strip()
                      and w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
@@ -167,36 +203,135 @@ def split_labels(ws, chars):
 def page_header(ws):
     top = [w for w in ws if w[1] < 95]
     txt = " ".join(w[4] for w in sorted(top, key=lambda w: (round(w[1]), w[0])))
-    m = HEADER_RE.search(txt)
+    flat = txt.replace(" ", "")
+    # 組名裡可能夾空白(599190 續頁「3、公開男生 (甲) 組個人單打賽」),在去空白的字串上認
+    m = HEADER_RE.search(flat)
     if not m:
         return None
-    flat = txt.replace(" ", "")
+    no = re.search(r"(\d+)、", flat)
     d = DECLARED_RE.search(txt)
     take = re.search(r"取([一二三四五六七八])名", flat)
-    return {"group": m.group(1),
+    return {"group": m.group(1), "no": int(no.group(1)) if no else None,
             "stage": "會內賽" if "會內賽" in txt else ("資格賽" if "資格賽" in txt else None),
             "declared": int(d.group(1)) if d else None,
             "take": take.group(1) if take else None,
             "tied3": "第三名並列" in flat}
 
 
+# 名次賽頁的名額與單位黏成一個 word:「49勝勇源新北三和」(251115/788659 青少年盃)
+_SLOT_GLUED = re.compile(r"^(\d+[勝敗])(\D.*)$")
+
+
+def split_lead(ws, chars, pattern):
+    """word 開頭符合 pattern 第 1 組的部分,用逐字座標切成獨立的 word。"""
+    out = []
+    for w in ws:
+        m = pattern.match(w[4])
+        if not m:
+            out.append(w)
+            continue
+        cs = sorted([bb for bb, ch in chars if ch.strip()
+                     and w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
+                     and w[1] - 1 <= (bb[1] + bb[3]) / 2 <= w[3] + 1], key=lambda bb: bb[0])
+        k = len(m.group(1))
+        if len(cs) != len(w[4].replace(" ", "")):
+            out.append(w)
+            continue
+        out.append((w[0], w[1], cs[k - 1][2], w[3], m.group(1)) + tuple(w[5:]))
+        out.append((cs[k][0], w[1], w[2], w[3], m.group(2)) + tuple(w[5:]))
+    return out
+
+
+def split_prefix(ws, chars, prefix):
+    """「日期10/24(順延)」這種跟後面黏成一個 word 的標題字,用逐字座標拆成兩個。"""
+    out = []
+    for w in ws:
+        if not (w[4].startswith(prefix) and len(w[4]) > len(prefix)):
+            out.append(w)
+            continue
+        cs = sorted([bb for bb, ch in chars if ch.strip()
+                     and w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
+                     and w[1] - 1 <= (bb[1] + bb[3]) / 2 <= w[3] + 1], key=lambda bb: bb[0])
+        k = len(prefix)
+        if len(cs) != len(w[4].replace(" ", "")):
+            out.append(w)
+            continue
+        out.append((w[0], w[1], cs[k - 1][2], w[3], prefix) + tuple(w[5:]))
+        out.append((cs[k][0], w[1], w[2], w[3], w[4][k:]) + tuple(w[5:]))
+    return out
+
+
+_OLD_LABEL = re.compile(r"^【(\d+)】(勝|敗)?$")
+_OLD_GLUED = re.compile(r"^【(\d+)】(?![勝敗]$)(.+)$")      # 「【70】鍾嘉軒」「【11】21-11」
+
+
+def old_template(w):
+    """113/114 全大運區賽的舊範本:標籤寫「【26】」、名額寫「【50】敗」。換成新範本的寫法,
+    其餘流程共用。單位欄的小寫「bye」**不可**一起換成「Bye」—— 姓名欄的起點是拿「Bye」的
+    位置定的,換了會把起點定到單位欄,單位與姓名黏成「中國醫藥大學劉洺均」。"""
+    t = w[4]
+    # 「【0】」是輪空的佔位節點,照樣當節點(小籤的樹形要靠它湊滿);漏印的那一個
+    # (550678 女單第 12 頁 16 席只有 15 個)由 align_byes 依高度補上
+    m = _OLD_LABEL.match(t)
+    if m:
+        t = f"{m.group(1)}{m.group(2)}" if m.group(2) else f"#{m.group(1)}"
+    return w if t == w[4] else tuple(w[:4]) + (t,) + tuple(w[5:])
+
+
 def parse_page(p):
     """一頁籤表 → 座位、各欄節點、晉級標記。不是籤表頁回 None。"""
-    ws = p.get_text("words")
+    ws = [x for x in (old_template(w) for w in p.get_text("words")) if x]
     hd = page_header(ws)
     if not hd:
         return None
-    kind = kind_of(hd["group"])
-    # 「日期」列的高度每頁不同(女六團會內賽印在 y=183),取最上面、而且同一列真的有日期的那個
-    datew = sorted([w for w in ws if w[4] == "日期" and w[1] < 300
-                    and any(DATE.match(v[4]) and abs(yc(v) - yc(w)) < 3 for v in ws)],
-                   key=lambda w: w[1])[:1]
-    cut = (yc(datew[0]) + 4.5) if datew else 95
-    dates = sorted([w for w in ws if DATE.match(w[4]) and datew and abs(yc(w) - yc(datew[0])) < 3],
-                   key=lambda w: w[0])
     chars = [(c["bbox"], c["c"]) for b in p.get_text("rawdict")["blocks"]
              for ln in b.get("lines", []) for s in ln["spans"] for c in s["chars"]]
-    body = split_labels([w for w in ws if yc(w) > cut], chars)
+    # 299324 國男單會內賽「日期」與第一欄的日期黏成一個 word,認不到日期列就會切掉第 1 席
+    ws = split_prefix(ws, chars, "日期")
+    kind = kind_of(hd["group"])
+    def dates_of(dw):
+        """「日期」那一列的日期。青少年盃(251115 等)是一欄一個「日期」、日期印在它**正下方**
+        一列,同一列找不到時看下一列(要對齊在某個「日期」底下)。"""
+        same = [v for v in ws if DATE.match(v[4]) and abs(yc(v) - yc(dw)) < 3]
+        if same:
+            return same
+        heads = [h for h in ws if h[4] == "日期" and abs(yc(h) - yc(dw)) < 3]
+        return [v for v in ws if DATE.match(v[4]) and 3 <= yc(v) - yc(dw) <= 16
+                and any(abs((v[0] + v[2]) / 2 - (h[0] + h[2]) / 2) < 20 for h in heads)]
+
+    # 「日期」列的高度每頁不同(女六團會內賽印在 y=183),取最上面、而且真的有日期的那個
+    datew = sorted([w for w in ws if w[4] == "日期" and w[1] < 300 and dates_of(w)],
+                   key=lambda w: w[1])[:1]
+    # 日期列整串被欄寬截掉時(299324 高男單會內賽只剩「9(順延)0(順延)…」)同一列沒有
+    # 任何日期 token,仍要以「日期」二字定切線 —— 退回固定高度會把第 1 個座位切掉
+    datew = datew or sorted([w for w in ws if w[4] == "日期" and w[1] < 300], key=lambda w: w[1])[:1]
+    dates = sorted(dates_of(datew[0]), key=lambda w: w[0]) if datew else []
+    # 切線仍以「日期」二字為準:日期印在下一列時,雙打第 1 席的上一列跟它差不到幾 pt,
+    # 切在日期下面會把那一列切掉(青少年盃雙打實測整組不收)
+    cut = (yc(datew[0]) + 4.5) if datew else 95
+    # 頁首以下另起的日期列(同一頁的第二段)
+    date_rows = []
+    for dw in sorted([w for w in ws if w[4] == "日期"], key=lambda w: w[1]):
+        row = sorted(dates_of(dw), key=lambda v: v[0])
+        if row and not any(abs(r[0] - yc(dw)) < 3 for r in date_rows):
+            date_rows.append((yc(dw), row))
+    if datew and not dates:
+        # 截斷的日期只剩末幾位數字(緊接在「(」前面)。記成「~9」,由 Book.iso 依賽期推回;
+        # 推不出唯一的日期就留空,不猜
+        row = sorted([(bb, ch) for bb, ch in chars if abs((bb[1] + bb[3]) / 2 - yc(datew[0])) < 3
+                      and bb[0] > datew[0][2]], key=lambda t: t[0][0])
+        run = []
+        for k, (bb, ch) in enumerate(row):
+            if ch.isdigit():
+                run.append(bb)
+                nxt = row[k + 1][1] if k + 1 < len(row) else ""
+                if nxt in "(（":
+                    frag = "".join(c for b2, c in row[k - len(run) + 1:k + 1])
+                    dates.append((run[0][0], bb[1], bb[2], bb[3], "~" + frag))
+                    run = []
+            else:
+                run = []
+    body = split_lead(split_labels([w for w in ws if yc(w) > cut], chars), chars, _SLOT_GLUED)
     vreds = []          # 紅色的豎線段(節點的連接線,勝方那半段是紅的)
     for d in p.get_drawings():
         f = d.get("fill")
@@ -206,7 +341,7 @@ def parse_page(p):
                     vreds.append(it[1])
 
     # 四強小籤表(會內賽第 1 頁右上角):「121勝」那一塊
-    winw = [w for w in body if WINS.search(w[4])]
+    winw = [w for w in body if SLOT.search(w[4])]
     mini_box = None
     if winw:
         mini_box = (min(w[0] for w in winw) - 2, min(w[1] for w in winw) - 6,
@@ -217,102 +352,16 @@ def parse_page(p):
 
     labels = [w for w in body if LABEL.match(w[4]) and not in_mini(w)]
     mini_labels = [w for w in body if LABEL.match(w[4]) and in_mini(w)]
-    out = dict(hd, kind=kind, seats=[], cols=[], outs=[], mini=None, problem=None)
-    if not labels:
-        out["problem"] = "找不到場次標籤"
-        return out
-    first_label_x = min(w[0] for w in labels)
+    out = dict(hd, kind=kind, seats=[], cols=[], outs=[], mini=None, problem=None, vreds=vreds)
 
-    # 座位號:標籤欄左邊、右緣對齊的最大一群整數;「Bye N」的 N 不算
-    bye_nums = set()
-    for w in body:
-        if w[4] == "Bye":
-            for v in body:
-                if INT.match(v[4]) and abs(yc(v) - yc(w)) < 2 and 0 <= v[0] - w[2] < 8:
-                    bye_nums.add(id(v))
-    ints = [w for w in body if INT.match(w[4]) and w[2] < first_label_x - 2 and id(w) not in bye_nums]
-    if not ints:
-        out["problem"] = "找不到座位號"
-        return out
-    best = max(clusters([round(w[2]) for w in ints], 10), key=len)
-    seats = sorted([w for w in ints if min(best) - 0.5 <= round(w[2]) <= max(best) + 0.5],
-                   key=lambda w: w[1])
-    seat_ids = {id(w) for w in seats}
-    rows_all = [w for w in body if w[0] < first_label_x - 2 and id(w) not in seat_ids
-                and not LABEL.match(w[4]) and not TIME.match(w[4]) and not in_mini(w)]
-
-    name_x = None
-    if kind != "team":
-        cand = [w for w in rows_all if not QOUT.match(w[4]) and not SEED.fullmatch(w[4])
-                and id(w) not in bye_nums]
-        byes = [w for w in cand if w[4] == "Bye"]
-        if byes:
-            name_x = min(w[0] for w in byes) - 4         # 「Bye」就印在姓名欄
-        else:
-            cl = [c for c in clusters([round(w[0]) for w in cand], 12)
-                  if len(c) >= max(3, len(seats) * 0.25)]
-            if len(cl) >= 2:
-                name_x = min(cl[-1]) - 4
-
-    def split_word(w):
-        if name_x is None or not (w[0] < name_x < w[2] - 4):
-            return [w]
-        cs = sorted([(bb, ch) for bb, ch in chars
-                     if w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
-                     and w[1] - 1 <= (bb[1] + bb[3]) / 2 <= w[3] + 1 and ch.strip()],
-                    key=lambda t: t[0][0])
-        left = "".join(ch for bb, ch in cs if bb[0] < name_x)
-        right = "".join(ch for bb, ch in cs if bb[0] >= name_x)
-        if not left or not right or left + right != w[4].replace(" ", ""):
-            return [w]
-        return [(w[0], w[1], name_x - 1, w[3], left), (name_x, w[1], w[2], w[3], right)]
-
-    prev_y = cut
-    for s in seats:
-        y = yc(s)
-        # 雙打一席兩列:上一個座位號到這個座位號之間的列都屬於這一席
-        lo = prev_y + 4.5 if kind == "doubles" else y - 4.5
-        prev_y = y
-        lines = OrderedDict()
-        qtag, is_bye = None, False
-        for w in sorted([w for w in rows_all if lo < yc(w) <= y + 4.5],
-                        key=lambda w: (round(yc(w)), w[0])):
-            if w[4] == "Bye":
-                is_bye = True
-            elif id(w) in bye_nums or SEED.fullmatch(w[4]):
-                continue
-            elif QOUT.match(w[4]):
-                qtag = w[4]
-            else:
-                for v in split_word(w):
-                    lines.setdefault(round(yc(w)), []).append(v)
-        names, units = [], []
-        for ln in lines.values():
-            if name_x is None:
-                u = SEED.sub("", "".join(w[4] for w in ln)).strip()
-                if u:
-                    units.append(u)
-            else:
-                nm = SEED.sub("", "".join(w[4] for w in ln if w[0] >= name_x)).strip()
-                u = "".join(w[4] for w in ln if w[0] < name_x).strip()
-                if nm:
-                    names.append(nm)
-                if u:
-                    units.append(u)
-        out["seats"].append({"no": int(s[4]), "line_y": s[3], "bye": is_bye or not (names or units),
-                             "names": names, "units": units, "q": qtag})
-
-    colx = [(min(c), max(c)) for c in clusters([w[2] for w in labels], 12)]
-
-    def col_of(w):
-        for i, (a, b) in enumerate(colx):
-            if a - 3 <= w[2] <= b + 3:
-                return i
-
-    def date_near(x):
-        if not dates:
+    def date_near(x, y=None):
+        # 一頁可以有兩段、各有自己的日期列(755276 一般男雙:上半預賽 5/3、5/4,下半決賽
+        # 5/5、5/6)→ 取節點上方最近的那一列;只有頁首一列時就是那一列
+        rows = [r for r in date_rows if y is not None and r[0] < y]
+        pool = max(rows, key=lambda r: r[0])[1] if rows else dates
+        if not pool:
             return ""
-        return min(dates, key=lambda w: abs((w[0] + w[2]) / 2 - x))[4]
+        return min(pool, key=lambda w: abs((w[0] + w[2]) / 2 - x))[4]
 
     def node_info(w, right_bound, next_dy):
         ly = yc(w)
@@ -321,7 +370,8 @@ def parse_page(p):
 
         def is_name(v):
             return not (SCORE_LIKE.match(v[4]) or TIME.match(v[4]) or QOUT.match(v[4])
-                        or DATE.match(v[4]) or WINS.search(v[4]) or v[4] in WIN_JUNK)
+                        or DATE.match(v[4]) or SLOT.search(v[4]) or v[4] in WIN_JUNK
+                        or PLACE_NOTE.fullmatch(v[4]))
 
         lim = min(24, next_dy - 3)
         win = [v for v in region if -9 <= yc(v) - ly <= 2.5 and is_name(v)]
@@ -345,13 +395,232 @@ def parse_page(p):
             if up:
                 win = up
                 below = [v for v in region if abs(yc(v) - ly) <= 2.5 and SCORE_LIKE.match(v[4])] or below
-        wtxt = SEED.sub("", "".join(v[4] for v in sorted(win, key=lambda v: v[0])))
+        wtxt = NOTE.sub("", BOPOMOFO.sub("", SEED.sub("", "".join(v[4] for v in sorted(win, key=lambda v: v[0])))))
         for j in WIN_JUNK:
             wtxt = wtxt.replace(j, "")
+        wtxt = PLACE_NOTE.sub("", wtxt)
         toks = [v[4] for v in sorted(below, key=lambda v: v[0])]
         tm = [v for v in body if TIME.match(v[4]) and abs(v[2] - w[2]) < 8 and 0 < yc(v) - ly <= lim]
         return {"id": w[4], "label_x": w[2], "line_y": w[3], "winner": wtxt.strip(), "score": toks,
-                "time": min(tm, key=yc)[4] if tm else "", "date": date_near(w[2])}
+                "time": min(tm, key=yc)[4] if tm else "", "date": date_near(w[2], ly)}
+
+    def tree_cols(lbls, tol):
+        """標籤 → 由左而右的各欄節點(欄 = 標籤右緣對齊的一群)"""
+        cx = [(min(c), max(c)) for c in clusters([w[2] for w in lbls], tol)]
+        cols = []
+        for i, (a, b) in enumerate(cx):
+            col = sorted([w for w in lbls if a - 0.5 <= w[2] <= b + 0.5], key=lambda w: w[1])
+            rb = cx[i + 1][1] + 3 if i + 1 < len(cx) else 9e9
+            cols.append([node_info(w, rb, (yc(col[k + 1]) - yc(w)) if k + 1 < len(col) else 99)
+                         for k, w in enumerate(col)])
+        return cols
+
+    def mini_of():
+        """「N勝/N敗」那一塊小籤:各分頁冠軍再打的淘汰賽,或取八名的名次賽。
+        - 四強是兩欄(121勝…#125/#126/#127);299324 國男單第 9 頁整頁是 16 強小籤
+        - 取八名的名次賽頁(251115 青少年盃)一頁有好幾棵小樹:25勝~28勝 打冠軍、
+          29敗/30敗 打第 3、4 名、25敗~28敗 打第 5~8 名。
+        名額由上而下連續排列,樹與樹之間空得比較開 → 依間距切成好幾棵;每個節點落在
+        自己那棵樹的名額範圍內(節點畫在兩個來源的中間)。"""
+        def tree_of(bl):
+            lo, hi = bl[0][1] - 6, bl[-1][3] + 6
+            lbl = [w for w in mini_labels if lo <= yc(w) <= hi]
+            return {"slots": [(int(SLOT.search(w[4]).group(1)), SLOT.search(w[4]).group(2)) for w in bl],
+                    "slot_y": [w[3] for w in bl],
+                    "cols": tree_cols(lbl, 8) if lbl else [], "vreds": vreds,
+                    "_rng": (lo, hi), "_ids": {id(w) for w in lbl}}
+
+        def under_label(nd, w):
+            """勝方印在標籤**正下方**(全大運區賽的交叉名次賽),node_info 只往右找會落空。"""
+            nm = [v for v in body if abs(v[0] - w[0]) < 4 and 8 < yc(v) - yc(w) <= 20
+                  and not (LABEL.match(v[4]) or SCORE_LIKE.match(v[4]) or TIME.match(v[4])
+                           or PLACE_NOTE.fullmatch(v[4]) or v[4] in WIN_JUNK)]
+            if len(nm) != 1:
+                return
+            nd["winner"] = NOTE.sub("", SEED.sub("", nm[0][4])).strip()
+            sc = [v for v in body if SCORE_LIKE.match(v[4]) and w[0] - 25 < v[0] < w[2] + 4
+                  and 2.5 < yc(v) - yc(nm[0]) <= 20]
+            if sc:
+                y0 = min(yc(v) for v in sc)
+                nd["score"] = [v[4] for v in sorted(sc, key=lambda v: v[0]) if yc(v) - y0 < 3]
+
+        def shaped(tr):
+            # 每欄對半即可,不必收到 1 個節點:251115 的 49勝~56勝 只打一輪(#57~#60),
+            # 勝方再進同頁下一棵(57勝~60勝 → #61/#62 → #68)
+            sz = [len(c) for c in tr["cols"]]
+            return (bool(sz) and len(tr["slots"]) == 2 * sz[0]
+                    and all(sz[k] == 2 * sz[k + 1] for k in range(len(sz) - 1)))
+
+        sw = sorted(winw, key=lambda w: w[1])
+        runs = [[sw[0]]]                      # 先依「勝/敗」分段
+        for k in range(1, len(sw)):
+            if SLOT.search(sw[k][4]).group(2) != SLOT.search(sw[k - 1][4]).group(2):
+                runs.append([])
+            runs[-1].append(sw[k])
+        trees = []
+        for run in runs:
+            whole = tree_of(run)
+            if shaped(whole) or len(run) < 4:
+                trees.append(whole)
+                continue
+            # 整段組不成一棵樹(29敗/30敗 與 25敗~28敗 連在一起)才依間距切;
+            # 名額本身的間距不可靠(599190 四強 121/122 與 123/124 之間空得比較開)
+            gaps = [yc(run[k + 1]) - yc(run[k]) for k in range(len(run) - 1)]
+            step = sorted(gaps)[len(gaps) // 2]
+            parts = [[run[0]]]
+            for k, g in enumerate(gaps):
+                if g > step * 1.3:
+                    parts.append([])
+                parts[-1].append(run[k + 1])
+            subs = [tree_of(pt) for pt in parts]
+            trees += subs if all(shaped(t) for t in subs) else [whole]
+        # 交叉名次賽(全大運區賽):兩棵兩席小樹(56勝/57勝 → #68、58勝/59勝 → #69)之間夾著
+        # 兩個不屬於任何樹的節點 —— 勝方對勝方打第 1、2 名(#73)、敗方對敗方打第 3、4 名(#74)。
+        # 沒有名額可接,哪一場是哪一場留給 build_group 用勝方姓名判斷。
+        used = set().union(*(t["_ids"] for t in trees)) if trees else set()
+        left = [w for w in mini_labels if id(w) not in used]
+        for t1, t2 in zip(trees, trees[1:]):
+            between = [w for w in left if t1["_rng"][1] < yc(w) < t2["_rng"][0]]
+            if (len(between) == 2 and t1["cols"] and t2["cols"]
+                    and len(t1["cols"][-1]) == 1 and len(t2["cols"][-1]) == 1
+                    and t1["slots"][0][1] == t2["slots"][0][1]):
+                nodes = [nd for col in tree_cols(between, 8) for nd in col]
+                for nd in nodes:
+                    if not nd["winner"]:
+                        under_label(nd, next(w for w in between if w[4] == nd["id"]))
+                t1["cross"] = {"partner": t2, "nodes": nodes}
+                t2["crossed"] = True
+        for t in trees:
+            del t["_ids"], t["_rng"]
+        return {"trees": trees}
+
+    if not labels:
+        if mini_labels:
+            out["mini"] = mini_of()
+            return out
+        out["problem"] = "找不到場次標籤"
+        return out
+    first_label_x = min(w[0] for w in labels)
+
+    # 座位號:標籤欄左邊、右緣對齊的最大一群整數;「Bye N」的 N 不算
+    bye_nums = set()
+    for w in body:
+        if w[4] == "Bye":
+            for v in body:
+                if INT.match(v[4]) and abs(yc(v) - yc(w)) < 2 and 0 <= v[0] - w[2] < 8:
+                    bye_nums.add(id(v))
+    ints = [w for w in body if INT.match(w[4]) and w[2] < first_label_x - 2 and id(w) not in bye_nums]
+    if not ints:
+        out["problem"] = "找不到座位號"
+        return out
+    best = max(clusters([round(w[2]) for w in ints], 10), key=len)
+    seats = sorted([w for w in ints if min(best) - 0.5 <= round(w[2]) <= max(best) + 0.5],
+                   key=lambda w: w[1])
+    # 座位號一定連號。前後兩席彼此連號、夾在中間的數字卻落在兩者範圍外 → 那是混進座位欄
+    # 的別的數字(299324 p62 在 147 與 148 之間多出一個「1」,整頁的樹形就對不上)。
+    # 只看範圍、不看是否 +1:主辦會把座位號打重複(334198 p80 兩個「107」,其實是 106),
+    # 那一席是真的,刪掉反而少一席。
+    seats = [w for k, w in enumerate(seats)
+             if not (0 < k < len(seats) - 1
+                     and int(seats[k + 1][4]) == int(seats[k - 1][4]) + 1
+                     and not int(seats[k - 1][4]) <= int(w[4]) <= int(seats[k + 1][4]))]
+    seat_ids = {id(w) for w in seats}
+    rows_all = [w for w in body if w[0] < first_label_x - 2 and id(w) not in seat_ids
+                and not LABEL.match(w[4]) and not TIME.match(w[4]) and not in_mini(w)]
+
+    name_x = None
+    if kind != "team":
+        cand = [w for w in rows_all if not QOUT.match(w[4]) and not SEED.fullmatch(w[4])
+                and id(w) not in bye_nums and w[4] != "bye"]
+        byes = [w for w in cand if w[4] == "Bye"]
+        cl = [c for c in clusters([round(w[0]) for w in cand], 12)
+              if len(c) >= max(3, len(seats) * 0.25)]
+        # 「Bye」通常印在姓名欄;但全大運區賽的舊範本把它印在**單位欄**(姓名欄在更右邊),
+        # 照 Bye 定起點會把單位與姓名黏成「靜宜大學陳銘德」。Bye 落在最右一群的左邊才改用分群。
+        if byes and not (len(cl) >= 2 and min(w[0] for w in byes) < min(cl[-1]) - 6):
+            name_x = min(w[0] for w in byes) - 4
+        elif len(cl) >= 2:
+            # 第一群是單位、第二群起是姓名。不取最右一群:全大運區賽的雙打把兩位搭檔
+            # 並排在同一列(兩個姓名欄),取最右會把第一位搭檔當成單位。
+            name_x = min(cl[1]) - 4
+
+    def split_word(w):
+        if name_x is None or not (w[0] < name_x < w[2] - 4):
+            return [w]
+        cs = sorted([(bb, ch) for bb, ch in chars
+                     if w[0] - 1 <= (bb[0] + bb[2]) / 2 <= w[2] + 1
+                     and w[1] - 1 <= (bb[1] + bb[3]) / 2 <= w[3] + 1 and ch.strip()],
+                    key=lambda t: t[0][0])
+        left = "".join(ch for bb, ch in cs if bb[0] < name_x)
+        right = "".join(ch for bb, ch in cs if bb[0] >= name_x)
+        if not left or not right or left + right != w[4].replace(" ", ""):
+            return [w]
+        return [(w[0], w[1], name_x - 1, w[3], left), (name_x, w[1], w[2], w[3], right)]
+
+    def line_names(ws_):
+        """同一列姓名欄的字。雙打兩位搭檔並排在同一列時(全大運區賽),中間隔一段空白
+        或一個「/」,要拆成兩個人;一般籤表一席兩列、一列只有一個人。"""
+        if kind != "doubles":
+            return ["".join(w[4] for w in ws_)]
+        segs, cur, last = [], "", None
+        for w in ws_:
+            if w[4] in ("/", "／"):
+                segs.append(cur); cur, last = "", None
+                continue
+            if last is not None and w[0] - last > 6:
+                segs.append(cur); cur = ""
+            cur += w[4]
+            last = w[2]
+        segs.append(cur)
+        return [x for x in segs if x]
+
+    prev_y = cut
+    for s in seats:
+        y = yc(s)
+        # 雙打一席兩列:上一個座位號到這個座位號之間的列都屬於這一席
+        lo = prev_y + 4.5 if kind == "doubles" else y - 4.5
+        prev_y = y
+        lines = OrderedDict()
+        qtag, is_bye = None, False
+        for w in sorted([w for w in rows_all if lo < yc(w) <= y + 4.5],
+                        key=lambda w: (round(yc(w)), w[0])):
+            if w[4] in ("Bye", "bye"):
+                is_bye = True
+            elif id(w) in bye_nums or SEED.fullmatch(w[4]) or DATE.match(w[4]):
+                # 日期:資格賽頁在姓名旁印下一場的日期(「10/22」),收進來雙打會變三個人
+                continue
+            elif QOUT.match(w[4]):
+                qtag = w[4]
+            else:
+                for v in split_word(w):
+                    lines.setdefault(round(yc(w)), []).append(v)
+        names, units, truncated = [], [], set()
+        for ln in lines.values():
+            if name_x is None:
+                u = SEED.sub("", "".join(w[4] for w in ln)).strip()
+                if u:
+                    units.append(u)
+            else:
+                for nm in line_names(sorted([w for w in ln if w[0] >= name_x], key=lambda w: w[0])):
+                    nm = SEED.sub("", nm).strip()
+                    trunc = bool(BOPOMOFO.search(nm)) and not re.search(r"[)）]", nm)
+                    nm = NOTE.sub("", BOPOMOFO.sub("", nm))
+                    if nm:
+                        names.append(nm)
+                        if trunc:
+                            truncated.add(nm)
+                u = "".join(w[4] for w in ln if w[0] < name_x).strip()
+                if u:
+                    units.append(u)
+        out["seats"].append({"no": int(s[4]), "line_y": s[3], "bye": is_bye or not (names or units),
+                             "names": names, "units": units, "q": qtag, "truncated": truncated})
+
+    colx = [(min(c), max(c)) for c in clusters([w[2] for w in labels], 12)]
+
+    def col_of(w):
+        for i, (a, b) in enumerate(colx):
+            if a - 3 <= w[2] <= b + 3:
+                return i
 
     by_col = defaultdict(list)
     for w in labels:
@@ -361,18 +630,49 @@ def parse_page(p):
         col = sorted(by_col[c], key=lambda w: w[1])
         out["cols"].append([node_info(w, rb, (yc(col[i + 1]) - yc(w)) if i + 1 < len(col) else 99)
                             for i, w in enumerate(col)])
+    if dates and all(d[4].startswith("~") for d in dates) and len(dates) >= len(out["cols"]):
+        # 截斷的日期只剩末位數字,文字的位置跟欄位對不齊(右邊被切掉),改依欄序對應
+        for c, col in enumerate(out["cols"]):
+            for nd in col:
+                nd["date"] = dates[c][4]
     out["outs"] = [w[4] for w in sorted([w for w in body if QOUT.match(w[4]) and w[0] > colx[-1][1]
                                          and not in_mini(w)], key=lambda w: w[1])]
     if mini_labels:
-        ml = sorted(mini_labels, key=lambda w: w[0])
-        first = max(clusters([w[2] for w in ml], 8)[0])
-        out["mini"] = {
-            "semis": [node_info(w, 9e9, 99) for w in sorted([w for w in ml if w[2] <= first + 1],
-                                                              key=lambda w: w[1])],
-            "final": [node_info(w, 9e9, 99) for w in ml if w[2] > first + 1],
-            "slots": [int(WINS.search(w[4]).group(1)) for w in sorted(winw, key=lambda w: w[1])]}
-    out["vreds"] = vreds
+        out["mini"] = mini_of()
+    else:
+        # 小籤沒印「N勝」(299324 高男單會內賽 4-1):直接畫在主樹右邊,看起來像多出來的
+        # 兩欄(16,8,4,2,1 之後又是 2,1)。主樹收到 1 個節點之後、再從 2 開始對半的就是小籤,
+        # 名額依分頁冠軍的場次編號順序排(勝方對不上兩側時守門會擋下)。
+        sizes = [len(c) for c in out["cols"]]
+        for c in range(len(sizes) - 1):
+            rest = sizes[c + 1:]
+            if sizes[c] == 1 and rest[0] >= 2 and rest[-1] == 1 and all(
+                    rest[k] == 2 * rest[k + 1] for k in range(len(rest) - 1)):
+                out["mini"] = {"trees": [{"cols": out["cols"][c + 1:], "slots": None, "vreds": vreds}]}
+                out["cols"] = out["cols"][:c + 1]
+                break
     return out
+
+
+def align_byes(col, prev, prev_y):
+    """舊範本(全大運區賽)的輪空**不畫節點**,只把名字往右推:第一欄的節點比席位的一半少。
+    依高度把每個節點對到它的兩個來源(節點畫在兩者中間);沒有節點的那一對,其中一方
+    必須是輪空,補一個空節點讓它直接晉級。對不起來回 None(交給守門擋下)。"""
+    if len(prev) % 2 or len(col) > len(prev) // 2:
+        return None
+    out, used = [], set()
+    for i in range(len(prev) // 2):
+        ya, yb = prev_y[2 * i], prev_y[2 * i + 1]
+        lo, hi = min(ya, yb) - 2, max(ya, yb) + 2
+        hit = [k for k, nd in enumerate(col) if k not in used and lo <= nd["line_y"] <= hi]
+        if len(hit) == 1:
+            used.add(hit[0])
+            out.append(col[hit[0]])
+        elif not hit and (prev[2 * i] is None or prev[2 * i + 1] is None):
+            out.append({"id": None, "winner": "", "line_y": None})
+        else:
+            return None
+    return out if len(used) == len(col) else None
 
 
 def red_winner(vreds, nd, a, b):
@@ -429,16 +729,40 @@ def side_key(s, kind):
     return tuple(sorted(s["names"])) if kind != "team" else ("".join(s["units"]),)
 
 
+def surname_hits(wtxt, side):
+    """雙打勝方的姓氏縮寫「王/張簡」逐位比對:每一段要是對應選手姓名的開頭
+    (複姓「張簡」印兩個字,只比第一個字會對不上)。回傳對上的段數。
+    主辦偶爾漏打或多打斜線(「徐吳」「賴//陳」,251115/679091):沒有斜線時試每個切點。"""
+    names = side.get("names") or []
+    wtxt = re.sub(r"/+", "/", wtxt)
+    cands = [wtxt.split("/")] if "/" in wtxt else [[wtxt[:i], wtxt[i:]] for i in range(1, len(wtxt))]
+    best = 0
+    for parts in cands:
+        if len(parts) == len(names):
+            # 全大運區賽的勝方縮寫偶爾跟席位的上下順序相反(「鄭/黃」對〔黃萱儀、鄭又瑄〕)
+            for order in (names, names[::-1]):
+                best = max(best, sum(1 for pt, n in zip(parts, order) if pt and n.startswith(pt)))
+    return best
+
+
 def who_won(wtxt, a, b, kind):
     def ok(side):
         if kind == "team":
             u = "".join(side["units"])
             return bool(wtxt) and (wtxt == u or (len(wtxt) >= 3 and (wtxt in u or u in wtxt)))
         if kind == "doubles":
-            return len(side["names"]) == 2 and "/".join(n[0] for n in side["names"]) == wtxt
+            return len(side["names"]) == 2 and surname_hits(wtxt, side) == 2
         return wtxt in side["names"]
     oa, ob = ok(a), ok(b)
     return "A" if oa and not ob else "B" if ob and not oa else "?" if oa and ob else None
+
+
+def same_person(src, sd):
+    """會內賽席位的姓名是資格賽勝方姓名的一段(截斷或黏字切錯),逐位對應、至少 2 個字。"""
+    a, b = src.get("names") or [], sd.get("names") or []
+    if len(a) != len(b):
+        return False
+    return all(x == y or (len(y) >= 2 and (x.startswith(y) or x.endswith(y))) for x, y in zip(a, b))
 
 
 def unit_text(units):
@@ -464,9 +788,15 @@ class Book:
             r["pno"] = i + 1
             self.pages.append(r)
         self.official = official_names(doc, first if first is not None else 0)
+        # 以頁首編號歸組:主辦在續頁把組名寫成另一個樣子(599190「3、公開男生個人單打賽」的
+        # 續頁寫「3、公開男生(甲)組個人單打賽」,宣告數一樣是 81 人 80 場),只認組名會拆成
+        # 兩組、各自都湊不齊。編號之外再比性別與賽制,免得不同段落各自從 1 編起時撞號。
         self.groups = OrderedDict()
+        names = {}
         for r in self.pages:
-            self.groups.setdefault(r["group"], []).append(r)
+            key = (r["no"],) + group_key(r["group"])[:2] if r.get("no") else r["group"]
+            names.setdefault(key, r["group"])
+            self.groups.setdefault(names[key], []).append(r)
         self.stats = Counter()
         self.red_check = Counter()
 
@@ -474,15 +804,32 @@ class Book:
     def canon(self, gname):
         """籤表頁首的組名 → 賽事既有組名 > 首頁統計表的官方組名 > 頁首原文。"""
         k = group_key(gname)
-        for pool in ([g.get("name") for g in self.t.get("groups") or []]
-                     + [s.get("group") for s in self.t.get("standings") or []],
-                     self.official):
+        pools = ([g.get("name") for g in self.t.get("groups") or []]
+                 + [s.get("group") for s in self.t.get("standings") or []],
+                 self.official)
+        for pool in pools:
             hit = list(dict.fromkeys(n for n in pool if n and group_key(n) == k))
             if len(hit) == 1:
                 return hit[0]
+        # 只看性別×項目:全大運區賽頁首寫「中區一般男生組團體賽」「一般男生組單打」,既有組名
+        # (官方總成績)只寫「男子團體」「男子單打」—— 前綴對不上。只在**兩邊都只有一組**是這個
+        # 性別×項目時才採用(有公開/一般兩個組別的賽事不會走到這裡)。
+        mine = [pg[0]["group"] for pg in self.groups.values()]
+        if sum(1 for n in mine if group_key(n)[:2] == k[:2]) == 1:
+            for pool in pools:
+                hit = list(dict.fromkeys(n for n in pool if n and group_key(n)[:2] == k[:2]))
+                if len(hit) == 1:
+                    return hit[0]
         return gname
 
-    def iso(self, md):
+    def iso(self, md, floor=""):
+        if (md or "").startswith("~") and floor and self.t.get("dateEnd"):
+            # 截斷的日期只剩末位:在「資格賽最後一天 ~ 賽事結束 +7 天」裡找唯一吻合的那天
+            d0 = date.fromisoformat(floor)
+            d1 = date.fromisoformat(self.t["dateEnd"]) + timedelta(days=7)
+            hits = [d0 + timedelta(days=k) for k in range((d1 - d0).days + 1)
+                    if f"{(d0 + timedelta(days=k)).month}/{(d0 + timedelta(days=k)).day}".endswith(md[1:])]
+            return hits[0].isoformat() if len(hits) == 1 else ""
         m = DATE.match(md or "")
         if not m or not self.year:
             return ""
@@ -513,12 +860,18 @@ class Book:
             res["problems"].append(f"會內賽座位數 {n_main} 不是 2 的次方")
         q_out, q_in = {}, {}
         page_winners, finals, cross = [], {}, []
-        mini = None
+        trees = []
+        # 每個節點的結果:{win, lose, k, q}。小籤的名額「29敗」要拿得到敗方;
+        # k = 這一輪共有幾場、q = 這棵樹最好能拿第幾名 → 敗方爭的是第 q+k 名起
+        reg = {}
 
-        def record(nd, a, b, who, mtype, pno):
+        def record(nd, a, b, who, mtype, pno, k=None, q=1):
             m = self.make_match(gname, kind, nd, a, b, who, mtype, res)
             res["matches"].append(m)
             res["played"] += 1
+            if mtype == "資格賽" and m["date"] > res.get("q_last", ""):
+                res["q_last"] = m["date"]
+            reg[nd["id"]] = {"win": a if who == "A" else b, "lose": b if who == "A" else a, "k": k, "q": q}
 
         for p in pages:
             if p["problem"]:
@@ -528,6 +881,12 @@ class Book:
                 if s["q"] and p["main"]:
                     if s["names"] or s["units"]:
                         sd = side_of(s)
+                        src = q_out.get(s["q"])
+                        if (src and not src.get("pending") and src["names"] != sd["names"]
+                                and same_person(src, sd)):
+                            # 會內賽那一席是資格賽的勝方,資格賽頁印得比較完整:「王姮(ㄏㄥ」截掉了
+                            # 「又」、「嘉義市北興國盧紫妍」黏字切錯讓「盧」落進單位(285270)
+                            sd["names"], sd["units"] = list(src["names"]), list(src["units"])
                         q_in[s["q"]] = sd
                         sides.append(sd)
                     else:
@@ -540,41 +899,53 @@ class Book:
                 sides.append(sd)
                 res["entrants"].append(s)
             prev = sides
+            prev_y = [s["line_y"] for s in p["seats"]]
             for c, col in enumerate(p["cols"]):
                 if len(col) == 1 and len(prev) == 1 and c == len(p["cols"]) - 1 and c > 0:
                     cross.append(col[0])             # 兩頁共用的冠軍戰
                     break
                 if len(prev) != 2 * len(col):
-                    res["problems"].append(f"p{p['pno']} 第{c}欄 {len(col)} 個節點 vs 上一層 {len(prev)}")
+                    col = align_byes(col, prev, prev_y)
+                if col is None:
+                    res["problems"].append(f"p{p['pno']} 第{c}欄 {len(p['cols'][c])} 個節點 vs 上一層 {len(prev)}")
                     prev = None
                     break
                 rsize = n_main >> c if p["main"] else 0
                 mtype = f"R{rsize}" if p["main"] and rsize >= 2 else "資格賽"
+                kc = rsize // 2 if p["main"] else None
                 nxt = []
+                nxt_y = [nd.get("line_y") or (prev_y[2 * i] + prev_y[2 * i + 1]) / 2
+                         for i, nd in enumerate(col)]
+                prev_y = nxt_y
                 for i, nd in enumerate(col):
                     a, b = prev[2 * i], prev[2 * i + 1]
                     if a is None or b is None:
                         nxt.append(a or b)           # 輪空
+                        # 舊範本的輪空節點會重複印同一個號碼(550678 女單第 13 頁八個「#2」,
+                        # 其中只有一個是真的比賽),不可蓋掉真的那一場
+                        if nd.get("id") and nd["id"] not in reg:
+                            reg[nd["id"]] = {"win": a or b, "lose": None, "k": kc, "q": 1}
                         continue
                     if a.get("pending") or b.get("pending") or not nd["winner"]:
                         if not (a.get("pending") or b.get("pending")):
                             res["unplayed"] += 1
                         nxt.append(PENDING)
+                        reg[nd["id"]] = {"win": PENDING, "lose": PENDING, "k": kc, "q": 1}
                         continue
-                    who = who_won(nd["winner"], a, b, kind)
-                    rw = red_winner(p["vreds"], nd, a, b)
-                    if who in ("A", "B") and rw:
-                        self.red_check["agree" if rw == who else "disagree"] += 1
-                    if who == "?" and rw:
-                        who = rw
-                        res["warnings"].append(f"{nd['id']} 勝方「{nd['winner']}」兩隊同姓,依紅線判定")
+                    if nd["winner"] == "Bye":
+                        # 兩方都沒出賽:勝方欄印 Bye,下一輪對手直接輪空(299324 國女單 Q#110)
+                        res["warnings"].append(f"{nd['id']} 雙方未出賽(勝方 Bye)")
+                        nxt.append(None)
+                        reg[nd["id"]] = {"win": None, "lose": None, "k": kc, "q": 1}
+                        continue
+                    who = self.decide(nd, a, b, kind, p["vreds"], res)
                     if who not in ("A", "B"):
                         res["problems" if who is None else "warnings"].append(
                             f"p{p['pno']} {nd['id']} 勝方「{nd['winner']}」對不上 "
                             f"{a['names'] or a['units']} / {b['names'] or b['units']}")
                         nxt.append(PENDING)
                         continue
-                    record(nd, a, b, who, mtype, p["pno"])
+                    record(nd, a, b, who, mtype, p["pno"], kc)
                     w = Side(a if who == "A" else b)
                     w["line_y"], w["from_x"] = nd["line_y"], nd["label_x"]
                     nxt.append(w)
@@ -591,8 +962,12 @@ class Book:
                     page_winners.append(prev[0])
                 if p["cols"]:
                     finals[p["cols"][-1][-1]["id"]] = prev[0]
+            elif p["main"] and p["cols"] and len(prev) == len(p["cols"][-1]):
+                # 一頁收到 2 位(299324 國男單會內賽 32 席 × 8 頁 → 16 位進第 9 頁的小籤)
+                for nd, sd in zip(p["cols"][-1], prev):
+                    finals[nd["id"]] = sd
             if p["mini"]:
-                mini = p["mini"]
+                trees += p["mini"]["trees"]
 
         # 資格賽產出 vs 會內賽座位
         for q, sd in q_in.items():
@@ -622,40 +997,136 @@ class Book:
             else:
                 res["problems"].append(f"冠軍戰 {nd['id']}:會內賽頁冠軍 {len(page_winners)} 位(應為 2)")
 
-        # 四強小籤表
-        if mini:
-            slots = [finals.get(f"#{n}") for n in mini["slots"]]
-            semi_w = []
-            for k, nd in enumerate(mini["semis"]):
-                a, b = (slots[2 * k], slots[2 * k + 1]) if len(slots) >= 2 * k + 2 else (None, None)
-                if a is None or b is None:
-                    res["problems"].append(f"四強 {nd['id']}:找不到 {mini['slots']} 的分頁冠軍")
-                    semi_w.append(PENDING)
-                    continue
-                if a.get("pending") or b.get("pending") or not nd["winner"]:
-                    semi_w.append(PENDING)
-                    continue
-                who = who_won(nd["winner"], a, b, kind)
-                if who not in ("A", "B"):
-                    res["problems"].append(f"四強 {nd['id']} 勝方「{nd['winner']}」對不上")
-                    semi_w.append(PENDING)
-                    continue
-                record(nd, a, b, who, "R4", None)
-                semi_w.append(a if who == "A" else b)
-            for nd in mini["final"]:
-                a, b = (semi_w + [PENDING, PENDING])[:2]
-                if a.get("pending") or b.get("pending") or not nd["winner"]:
-                    continue
-                who = who_won(nd["winner"], a, b, kind)
-                if who in ("A", "B"):
-                    record(nd, a, b, who, "R2", None)
+        # 小籤:各分頁冠軍再打的淘汰賽(四強/八強/16 強),以及取八名的名次賽。
+        # 名次賽的名額是別棵樹的敗方(三四名戰要等四強打完)→ 依參照關係排順序。
+        owner = {nd["id"]: ti for ti, tr in enumerate(trees) for col in tr["cols"] for nd in col}
+        order, todo = [], list(range(len(trees)))
+        while todo:
+            ready = [ti for ti in todo
+                     if {owner.get(f"#{n}") for n, _t in (trees[ti]["slots"] or [])} - {None, ti}
+                     <= set(order)]
+            if not ready:
+                res["problems"].append("小籤:名額互相參照,排不出順序")
+                break
+            order += ready
+            todo = [ti for ti in todo if ti not in ready]
+        for ti in order:
+            tr = trees[ti]
+            slots = tr["slots"] or [(int(k[1:]), "勝") for k in sorted(finals, key=lambda k: int(k[1:]))]
+            prev, qs = [], set()
+            for n, t in slots:
+                key = f"#{n}"
+                if t == "勝":
+                    prev.append(reg[key]["win"] if key in reg else finals.get(key, "missing"))
+                    qs.add(1)
                 else:
-                    res["problems"].append(f"冠軍戰 {nd['id']} 勝方「{nd['winner']}」對不上")
+                    e = reg.get(key)
+                    prev.append(e["lose"] if e else "missing")
+                    qs.add(e["q"] + e["k"] if e and e.get("k") else None)
+            # 進線的高度 = 名額那一格(紅線裁決要用);名額是別頁的勝方,原本的高度不能用
+            for k2, y in enumerate(tr.get("slot_y") or []):
+                if isinstance(prev[k2], dict) and not prev[k2].get("pending"):
+                    prev[k2] = Side(prev[k2], line_y=y)
+            q = qs.pop() if len(qs) == 1 else None
+            m_sib = 2 if (tr.get("cross") or tr.get("crossed")) else 1   # 交叉的兩棵樹合起來算
+            if (not tr["cols"] or "missing" in prev or q is None
+                    or len(prev) != 2 * len(tr["cols"][0])):
+                res["problems"].append(f"小籤:名額 {slots[:4]}… 對不上(節點 {[len(c) for c in tr['cols']]})")
+                continue
+            for col in tr["cols"]:
+                if len(prev) != 2 * len(col):
+                    res["problems"].append(f"小籤 {len(col)} 個節點 vs 上一層 {len(prev)}")
+                    break
+                j = len(col) * m_sib
+                # 冠軍那棵樹沿用 R2/R4/R8;名次賽 = 這一輪決定的名次範圍(R34、R56、R58、R78)
+                mtype = f"R{2 * j}" if q == 1 else (f"R{q}{q + 1}" if j == 1 else f"R{q}{q + 2 * j - 1}")
+                nxt = []
+                for k, nd in enumerate(col):
+                    a, b = prev[2 * k], prev[2 * k + 1]
+                    if a is None or b is None:
+                        nxt.append(a or b)
+                        reg[nd["id"]] = {"win": a or b, "lose": None, "k": j, "q": q}
+                        continue
+                    if a.get("pending") or b.get("pending") or not nd["winner"]:
+                        nxt.append(PENDING)
+                        reg[nd["id"]] = {"win": PENDING, "lose": PENDING, "k": j, "q": q}
+                        continue
+                    who = self.decide(nd, a, b, kind, tr.get("vreds") or [], res)
+                    if who not in ("A", "B"):
+                        res["problems"].append(f"小籤 {nd['id']} 勝方「{nd['winner']}」對不上")
+                        nxt.append(PENDING)
+                        reg[nd["id"]] = {"win": PENDING, "lose": PENDING, "k": j, "q": q}
+                        continue
+                    record(nd, a, b, who, mtype, None, j, q)
+                    w = Side(a if who == "A" else b)
+                    w["line_y"] = nd["line_y"]
+                    nxt.append(w)
+                prev = nxt
+            tr["_q"] = q
+
+        for tr in trees:
+            if tr.get("cross"):
+                self.cross_matches(tr, reg, record, kind, res)
 
         n_ent = len(res["entrants"])
         if res["declared"] and n_ent != res["declared"]:
             res["problems"].append(f"座位 {n_ent} 席 vs 宣告 {res['declared']}")
         return res
+
+    @staticmethod
+    def cross_matches(tr, reg, record, kind, res):
+        """兩棵交叉小樹各自的決賽打完後:勝方對勝方(第 q、q+1 名)、敗方對敗方(第 q+2、q+3 名)。
+        兩個節點各是哪一場,看勝方姓名落在勝方那一對還是敗方那一對;對不上就整組不收。"""
+        t2 = tr["cross"]["partner"]
+        q = tr.get("_q")
+        if q is None or q != t2.get("_q"):
+            res["problems"].append("交叉名次賽:兩棵小樹的名次範圍不同")
+            return
+        e1, e2 = reg.get(tr["cols"][-1][0]["id"]), reg.get(t2["cols"][-1][0]["id"])
+        if not e1 or not e2:
+            res["problems"].append("交叉名次賽:小樹的決賽沒有結果")
+            return
+        pairs = {"win": (e1["win"], e2["win"], f"R2" if q == 1 else f"R{q}{q + 1}"),
+                 "lose": (e1["lose"], e2["lose"], f"R{q + 2}{q + 3}")}
+        seen = set()
+        for nd in tr["cross"]["nodes"]:
+            hit = []
+            for kk, (a, b, _m) in pairs.items():
+                if a is None or b is None or a is PENDING or b is PENDING \
+                        or a.get("pending") or b.get("pending"):
+                    continue
+                who = who_won(nd["winner"], a, b, kind)
+                if who in ("A", "B"):
+                    hit.append((kk, who))
+            if not nd["winner"]:
+                res["unplayed"] += 1
+                continue
+            if len(hit) != 1 or hit[0][0] in seen:
+                res["problems"].append(f"交叉名次賽 {nd['id']} 勝方「{nd['winner']}」對不上")
+                continue
+            kk, who = hit[0]
+            seen.add(kk)
+            a, b, mtype = pairs[kk]
+            record(nd, a, b, who, mtype, None, 1, q if kk == "win" else q + 2)
+
+    def decide(self, nd, a, b, kind, vreds, res):
+        """勝方文字對兩側 → A/B;對不上時看紅線。回傳 A / B / ?(兩側都像) / None。"""
+        who = who_won(nd["winner"], a, b, kind)
+        rw = red_winner(vreds, nd, a, b)
+        if who in ("A", "B") and rw:
+            self.red_check["agree" if rw == who else "disagree"] += 1
+        if who == "?" and rw:
+            who = rw
+            res["warnings"].append(f"{nd['id']} 勝方「{nd['winner']}」兩隊同姓,依紅線判定")
+        if who is None and rw and kind == "doubles":
+            # 主辦把姓氏打錯(「顏/賴」實為「嚴子涵/賴子涵」、「蔡/劉」實為「蔡程瀚/游巧恩」):
+            # 文字只對上一半時由紅線裁決 —— 紅線指向的那一方至少要對上一段、
+            # 而且不比另一方少(兩方都對上一段時,同兩隊同姓的作法)
+            hit = {"A": surname_hits(nd["winner"], a), "B": surname_hits(nd["winner"], b)}
+            if hit[rw] >= 1 and hit[rw] >= hit["B" if rw == "A" else "A"]:
+                who = rw
+                res["warnings"].append(f"{nd['id']} 勝方「{nd['winner']}」只對上一半,依紅線判定")
+        return who
 
     def make_match(self, gname, kind, nd, a, b, who, mtype, res):
         loser = "B" if who == "A" else "A"
@@ -663,7 +1134,8 @@ class Book:
         wo = any(re.match(r"w\.?o", x, re.I) for x in toks) or "DNS" in toks
         ret = any(x.lower().startswith("ret") for x in nd["score"])
         mem = {"A": "/".join(a["names"]), "B": "/".join(b["names"])}
-        m = {"groupName": gname, "match": nd["id"], "date": self.iso(nd["date"]), "time": nd["time"],
+        m = {"groupName": gname, "match": nd["id"], "date": self.iso(nd["date"], res.get("q_last", "")),
+             "time": nd["time"],
              "teamA": unit_text(a["units"]), "teamB": unit_text(b["units"]), "matchtype": mtype,
              "stadium": self.venue, "winner": who, "Asidescore": "", "Bsidescore": "", "abstain": "",
              "HeadGroup": {"team": "團體", "doubles": "雙打", "single": "單打"}[kind], "scoreinfo": []}
@@ -689,19 +1161,26 @@ class Book:
                 self.stats["score_bad"] += 1
                 res["warnings"].append(f"{nd['id']} 團體比分讀不出:{nd['score']}")
             return m
-        games, fixed, bad = [], 0, []
-        for x in toks:
-            if ret and not GAME.match(x):
-                continue
-            g, was = fix_game(x)
-            if g is None and ret:
-                gm = GAME.match(x)            # 傷退那一局本來就不完整(6-6)
-                g = (int(gm.group(1)), int(gm.group(2))) if gm else None
-            if g is None:
-                bad.append(x)
-            else:
-                games.append(g)
-                fixed += was
+        best = None
+        for pts, cap in SYSTEMS:
+            games, fixed, bad = [], 0, []
+            for x in toks:
+                if ret and not GAME.match(x):
+                    continue
+                g, was = fix_game(x, pts, cap)
+                if g is None and ret:
+                    gm = GAME.match(x)        # 傷退那一局本來就不完整(6-6)
+                    g = (int(gm.group(1)), int(gm.group(2))) if gm else None
+                if g is None:
+                    bad.append(x)
+                else:
+                    games.append(g)
+                    fixed += was
+            if best is None or len(bad) < len(best[2]):
+                best = (games, fixed, bad)
+            if not bad:
+                break
+        games, fixed, bad = best
         ok = games and not bad and (ret or 2 <= len(games) <= 3)
         if ok and not ret and sum(1 for x, y in games if x > y) <= len(games) / 2:
             ok = False
@@ -795,6 +1274,22 @@ def fetch_pdf(openid, url):
 
 # ---------- 單場賽事 ----------
 
+def off_dates(t, dates):
+    """日期守門:有日期的場次過半落在「賽期前 3 天 ~ 結束後 14 天」以外就回報原因。
+    籤表本是主辦每天重新上傳的整本 PDF,檔案掛錯(去年那一屆、同名的另一場)時樹形、座位數
+    全都對得上,只有日期露餡。"""
+    dated = [d for d in dates if d]
+    try:
+        lo = date.fromisoformat(t["dateStart"]) - timedelta(days=3)
+        hi = date.fromisoformat(t.get("dateEnd") or t["dateStart"]) + timedelta(days=14)
+    except (KeyError, TypeError, ValueError):
+        return None
+    bad = sum(1 for d in dated if not lo <= date.fromisoformat(d) <= hi)
+    if dated and bad * 2 > len(dated):
+        return f"比賽日期 {bad}/{len(dated)} 場不在賽期({t['dateStart']}~{t.get('dateEnd')})附近,疑似掛錯檔案"
+    return None
+
+
 def process(openid, apply=False, force=False):
     path = TOURN_DIR / f"{openid}.json"
     if not path.exists():
@@ -819,6 +1314,12 @@ def process(openid, apply=False, force=False):
         return dict(base, status="不是籤表本", title=doc_meta.get("title"))
     groups = book.build()
     good = [r for r in groups if not r["problems"]]
+    off = off_dates(t, [m["date"] for r in good for m in r["matches"]])
+    if off:
+        # 整本不收:籤表的比賽日期不在賽期附近,多半是別屆/別場的檔案掛在這場底下
+        for r in good:
+            r["problems"].append(off)
+        good = []
     res = dict(base, status="OK" if good else "不收", title=doc_meta.get("title"),
                groups=groups, stats=dict(book.stats), red=dict(book.red_check),
                matches=sum(len(r["matches"]) for r in good),
