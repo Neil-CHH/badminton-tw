@@ -337,15 +337,40 @@ def scan_table(rows, all_units, all_players, out, tab=None, prefix=""):
             name_row = None
             if i + 1 < len(rows):
                 nxt = [clean(c) for c in rows[i + 1]]
-                if not any(nxt[:gcols]) and any(nxt[gcols:]):
+                if (not any(nxt[:gcols]) and any(nxt[gcols:])
+                        and not full_row(rows[i + 1], ranks, group)):
                     name_row = nxt
             entries, unresolved = read_row(
                 rows[i], name_row, ranks, group, all_players)
+            step = 2 if name_row else 1
+            # 續列:一組人數多過名次欄數時(334198「第九名」一組 8 人、一列只有 4 格),
+            # 同組接著排第二列,組別欄空著 —— 跟「上列單位、下列選手」的選手列長得一樣。
+            # 分辨法是兩列的每一格都已經是完整的「單位⏎選手」。當成選手列會把上下兩位
+            # 選手黏成「立仁國小林雍浩」+「北市民權黃稚翔」(334198 線上曾有 29 筆)。
+            # 續列要併進同一筆:拆成兩筆,finish_summary 會當成兩個區塊撞名而整組交還人工。
+            if not name_row and full_row(rows[i], ranks, group):
+                while (i + step < len(rows)
+                       and not any(clean(c) for c in rows[i + step][:gcols])
+                       and full_row(rows[i + step], ranks, group)):
+                    more, unres = read_row(rows[i + step], None, ranks, group, all_players)
+                    entries += more
+                    unresolved = unresolved or unres
+                    step += 1
             if prefix and not group.startswith(prefix):
                 group = prefix + group
             if group and entries:
                 out.append((None if unresolved else group, entries, group))
-            i += 2 if name_row else 1
+            i += step
+
+
+def full_row(row, ranks, group):
+    """這一列的每個名次格都已經是完整的「單位⏎選手」(單打至少 2 行、雙打至少 3 行)。
+    選手列只有選手(單打 1 行、雙打 1~2 行),所以兩者不會混淆;團體組判不出來,不認。"""
+    k = event_arity(group)
+    if not k:
+        return False
+    cells = [cell_lines(row[j]) for j, _r in ranks if j < len(row) and clean(row[j])]
+    return bool(cells) and all(len(c) >= k + 1 for c in cells)
 
 
 def read_row(cells_row, name_row, ranks, group, all_players):
