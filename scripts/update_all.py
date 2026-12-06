@@ -61,6 +61,14 @@ def main():
         ok, dt = run("fetch_docs.py", [], "官方文件連結 (fetch_docs)")
         results.append(("fetch_docs", ok, dt))
 
+        # 官方「成績紀錄」籤表本 → 逐場比分 + 參賽名單。全國國小盃這類 API 回空的賽事,
+        # 主辦每天把結果填回整本籤表重新公告(檔名日期每天換,fetch_docs 會跟上最新那份)。
+        # 只處理進行中、以及已在追蹤且結束未滿 60 天的;已結束的舊賽事要人決定(--backlog)。
+        # 要排在 parse_result_pdf 之前:總成績的組名對齊靠的是比分裡的組名。
+        ok, dt = run("parse_bracket_pdf.py", ["--all", "--apply"],
+                     "官方籤表本 PDF → 逐場比分 (parse_bracket_pdf)")
+        results.append(("官方籤表本", ok, dt))
+
         # 官方總成績 PDF → 名次。fetch_docs 只是把 PDF 連結收進 documents,
         # 不解析就等於「答案掛在那裡沒人看」——名次會一直是推導的,而「該賽事取幾名」
         # 推導永遠猜不到。2026-08 查出積了 22 場、596 筆沒補,就是因為這步以前

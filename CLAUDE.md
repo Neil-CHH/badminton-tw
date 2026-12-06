@@ -125,6 +125,8 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
   - `data/tournaments/{openid}.json` 單場賽事完整資料(含逐場比分與官方文件連結)
   - 官方 PDF **不留底**(使用者決定):documents/regulation.pdf/resultPdf 都是外部 URL
 - `scripts/update_all.py` — **三來源總入口**,依序跑各 scraper、`fetch_docs`、
+  **`parse_bracket_pdf --all --apply`**(2026-12 加入,要排在 parse_result_pdf 之前:
+  總成績的組名對齊靠比分裡的組名)、
   **`parse_result_pdf --all --apply`**(2026-08 加入:以前不在月更裡,新到的官方成績 PDF
   要等人想到才手動解)、**`parse_entry_pdf --all --apply`**(2026-09 加入,同一個道理:
   名單掛在 documents 裡沒人讀。**這一步不歸在 mylivescore 底下** —— 名單有兩個來源
@@ -237,7 +239,51 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
   「項目」欄為準(該值是本份宣告過的組名時);
   
   下載快取的檔名帶 URL 雜湊,主辦換新版時才不會一直讀到過期的那份
-- `scripts/rederive_standings.py` — 用現有比分重跑 derive_standings(改過推導規則後跑)
+- `scripts/parse_bracket_pdf.py` — **官方「成績紀錄」籤表本 PDF → 逐場比分 `matches[]`
+  + 參賽名單 `entries[]`(source=draw)**(2026-12-06 加)。對象是 API 回空、主辦每天把結果
+  填回整本籤表重新公告的賽事(全國國小盃 334198/338839;檔名「成績紀錄_MMDD」每天換,
+  fetch_docs 會跟上最新那份)。賽事層級記 `bracketSource {url,title,date}`(14 key 契約
+  不准在 match 上加欄位),同一份 URL 解過就跳過(`--force` 重解);**有 API 比分、
+  又沒有 bracketSource 的賽事一律不碰**。scrape.py 在 API 回空時沿用既有 matches,
+  所以月更不會把籤表比分洗掉。
+  版面:頁首「N、組別 X隊/人/組,Y場,取四名(第三名並列)」;左側座位號,節點標籤
+  `Q#n`(資格賽)/`#n`;勝方印在標籤右邊、靠右對齊到下一欄的垂直線,時間在標籤下、
+  比分在勝方下(勝方在前)。完全二元樹:第 c 欄第 i 個節點 = 上一欄的 2i、2i+1。坑:
+  (a) **座位欄與姓名欄的 x 每頁不同** —— 座位號取「靠右對齊的整數最大的那一群」、
+  姓名欄取 Bye 的 x 或最右的 x0 群;單位+姓名黏成一個 word 時用 rawdict 的**字元座標**切
+  (假設等寬會差一個字)。
+  (b) **標籤與勝方也會黏成一個 span**(「#2市新化國小」,338839 男五 p20 只抓到 13 個節點)
+  → `split_labels` 照字元座標拆。
+  (c) **雙打勝方只印姓氏縮寫**(「葉/蔡」),兩隊同姓時看**紅線**。紅色的意思是
+  「贏了上一場」,兩條進線可能都是紅的;能判勝負的是**勝方那一半的垂直連接線**
+  (fill (1,0,0)、寬 <3 的 rect)。只看水平的座位底線,後段輪次會錯 161 場;
+  改看垂直線後 1589/1589 與文字判讀一致。
+  (d) **資格賽頁不一定印「資格賽」三個字**(338839 女五雙)→ 以結構判:頁面右側有
+  `Q25` 這類出口、座位卻沒有 Q 標記,就是資格賽。會內賽座位帶 `Q25` 標記,跨頁對回
+  資格賽的勝方(對不上整組不收)。
+  (e) 會內賽 4 頁時第 4 頁有迷你籤(121勝…#125/#126/#127);2 頁時跨頁決賽 #63 是
+  共用的最後一欄,勝方只印在其中一頁、位置不固定。
+  (f) 日期列不在固定高度(338839 在 y=183)→ 取 y<300、最上面那個「同列有日期 token」的「日期」。
+  (g) 比分打錯字(212-16 / 221-15 / 19-221)去掉重複的 2 修回;讀不出的比分保留勝負,
+  scoreinfo 留姓名不留分數。`X:棄權` = W.O.(輸方記「棄」)、`X:傷棄` = Ret.。
+  **團體賽只有隊名與點數**(3:1)、沒有隊員 → scoreinfo 是 [],也不產生 entries
+  (同 LAPGO 籤表團體組);`verify_data.check_match_shape` 對有 bracketSource 的賽事
+  排除團體賽場次。跨校雙打 teamA 寫「甲／乙」,entries 逐人拆開、各帶自己的單位。
+  matchtype:資格賽一律 `資格賽`(**不可寫 R2/R4**,derive_standings 會當成決賽);
+  會內賽 `R{N>>c}`,迷你籤準決賽 R4、決賽 R2。名次照頁首規則推(`取四名(第三名並列)`
+  → R2 勝方第 1、負方第 2、R4 兩位敗者並列第 3),source=derived 經 merge_standings,
+  所以已有 pdf/official/ocr 的組別不動(334198 的 142 筆 pdf 名次原樣保留)。
+  組名對齊的優先序:既有 groups/standings 的寫法 > 第一頁統計表的官方組名 > 頁首文字。
+  每組都有守門:座位數 = 頁首宣告數、節點數對得上上一層、跨頁 Q 標記對得上、
+  勝方對得上兩側;任一項不過就**整組不收**(`[不收]`),比分讀不出之類只是 `[注意]`。
+  範圍:`--all` 只處理進行中的,以及有 bracketSource 且結束未滿 60 天的(`FOLLOW_DAYS`);
+  其他已結束的舊賽事用 `--backlog` 只看報告,要使用者決定。2026-12-06 實測 backlog 39 場:
+  22 場不是籤表本;285270(114 國高中盃個人)10 組過 7 組;其餘 15 場是同一家族的版面
+  (青少年 U19/U17、全大運、國高中盃、太平洋盃),因 15 分制、一頁 32 籤等差異目前整組不收。
+  這 16 場都只有得名者查得到,299324 更是一位選手都沒有。
+- `scripts/rederive_standings.py` — 用現有比分重跑 derive_standings(改過推導規則後跑)。
+  **跳過有 bracketSource 的賽事** —— derive_standings 只認 R2/R34,重推會把籤表本依規程給的
+  並列第三洗掉(338839 實測 8 → 4 筆),要重算就重跑 `parse_bracket_pdf --force`
 - `scripts/pdf_backfill_list.py` — 列出「有官方 PDF 但名次仍非 pdf」的待補清單
 - `scripts/rebuild_index.py` — 由 tournaments/*.json 重建索引與分片(匯入後必跑)
 - `scripts/verify_data.py` — 資料健檢(連結一致性/索引新鮮度/分片落點/亂碼/缺口),只讀不寫。
@@ -247,6 +293,8 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
   或「有比分卻一個選手姓名都沒有」→ 錯誤級。來源改版時這是唯一會出聲的地方。
   **只拿打完的場次(有 winner 或 Asidescore)判斷**(2026-10-30 修):開打前的對戰表本來就
   沒有姓名(團體賽隊員要開打才填),333044 縣長盃 141 場未打的團體賽曾被誤報成錯誤級擋部署。
+  有 `bracketSource` 的賽事另外排除團體賽場次(籤表本只印隊名與點數,是來源的限制);
+  個人賽照樣要帶得到姓名,所以不是整場放行。
   **`check_entry_gaps` 專查「名冊掛在 documents 裡卻沒解析」**(2026-09 加)——
   以前這種漏法是靜默的:官方掛上名單 PDF、沒人去讀,那場就一直零位選手可查。
   它同時是「還沒支援的名單版面」的清單。
@@ -489,6 +537,13 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
   另:**雙打搭檔偶爾只用空白隔開**(331891「余檜 吳秉家」,同表其他格都用 /),
   `clean_name` 刪掉空白就黏成一位假選手(2026-11 修,全庫 4 場 8 筆)。`split_names(cell, k)`
   只在雙打組、只切出 1 人、空白剛好分成 2 段純中文時拆 —— 單打組的「光武 佑香」不能拆。
+  另:**有比分可對照時,雙打的「單位⏎甲⏎乙」三行格以前只收最後一行**(2026-12 修):
+  甲被接進單位名、再被單位修正剝掉,搭檔就憑空消失。以前這類賽事沒有比分、走不到這條;
+  籤表本補上比分後重解 334198,1~5 名掉了 32 位搭檔。改成往回收「也是已知選手」的行,
+  最多收 k 行。**第 9 名那張表還有已知瑕疵(未修)**:一組佔兩列、每格都是「單位⏎姓名」,
+  第二列被誤認成「上列單位、下列姓名」的成對版面,兩位選手黏成一筆。
+  334198 線上有 29 筆這種假名字(「臺中市內埔國小陳妍妤」)。有比分時重解,假名字會被剝掉,
+  但每組只收得到一半的第 9 名。
   ⚠️ **`--all --force --apply` 不可在月更裡直接套**(2026-11 實測):除了想修的那幾筆,
   還會改寫 ~10 場的單位名、讓 537403/628963 掉名次列(舊解析結果與現行規則的累積漂移)。
   改規則後要先快照 pdf 名次、`--force` 重跑、逐檔比對,只留預期的差異,其餘 `git checkout`。
@@ -519,6 +574,9 @@ python scripts/parse_entry_pdf.py --all                # 官方名單 PDF → �
 python scripts/parse_entry_pdf.py --all --apply        # 套用(--force 連已有比分的也解析)
 python scripts/parse_entry_pdf.py --openid 264311 --apply       # 單場補參賽名單
 python scripts/parse_entry_pdf.py --openid lapgo-128 --apply    # lapgo 的名單同一支處理
+python scripts/parse_bracket_pdf.py --all              # 籤表本 → 逐場比分(只看報告;--apply 寫入)
+python scripts/parse_bracket_pdf.py --openid 338839 --apply    # 賽期間每天:fetch_docs 後跑這行再 rebuild
+python scripts/parse_bracket_pdf.py --backlog          # 已結束的舊賽事,只出報告(要不要套由使用者決定)
 python scripts/pdf_backfill_list.py                    # 待補 PDF 清單
 python scripts/rederive_standings.py --apply           # 改過推導規則後重推(不連網)
 python scripts/rebuild_index.py   # 重建索引(匯入後)

@@ -40,6 +40,11 @@ def main():
         matches = t.get("matches") or []
         if not matches:
             continue
+        # 籤表本(parse_bracket_pdf)的推導名次是照頁首「取四名(第三名並列)」給的,
+        # 兩位四強敗者並列第三;derive_standings 只認 R2/R34,重推會把並列第三洗掉
+        # (338839 實測 8 → 4 筆)。要重算就重跑 parse_bracket_pdf --force。
+        if t.get("bracketSource"):
+            continue
         old = t.get("standings") or []
         new = merge_standings(old, derive_standings(matches))
         if {key(s) for s in old} == {key(s) for s in new}:

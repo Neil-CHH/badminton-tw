@@ -377,8 +377,20 @@ def read_row(cells_row, name_row, ranks, group, all_players):
                 # 全稱「臺中市北屯區四維國民小學」,比分只寫「四維國小」,
                 # 對不上,團體組會全數落空(341170/765740/535938 共 22 組)。
                 if lines[-1] in all_players:
-                    unit = join_wrapped(lines[:-1])
-                    names = split_names(lines[-1], k)
+                    # 雙打搭檔各佔一行(「單位/甲/乙」)時,只取最後一行會把甲接進單位名,
+                    # 單位修正再把它剝掉 → 搭檔憑空消失。334198 全國國小盃以前沒有比分、
+                    # 走不到這條;籤表本補上比分後重解,雙打 1~5 名 32 位搭檔全掉。
+                    # 往回收「也是已知選手」的行,最多收到該組人數(k)行。
+                    n = 1
+                    while (n < (k or 1) and n < len(lines) - 1
+                           and lines[-n - 1] in all_players):
+                        n += 1
+                    unit = join_wrapped(lines[:-n])
+                    if n == 1:
+                        names = split_names(lines[-1], k)
+                    else:
+                        for ln in lines[-n:]:
+                            names.extend(split_names(ln))
                 elif joined in all_players:
                     names = split_names(joined, k)
                 elif all_players:

@@ -342,6 +342,10 @@ def check_match_shape(tours):
         # 只看已經打完的場次:抽籤後、開打前的對戰表本來就沒有姓名(團體賽隊員要開打才填,
         # 333044 縣長盃 141 場團體賽對戰表曾在這裡誤報成錯誤級)
         played = [m for m in ms if (m.get("winner") or "").strip() or (m.get("Asidescore") or "").strip()]
+        # 籤表本(parse_bracket_pdf)的團體賽只印隊名與點數、本來就沒有隊員,那是來源的限制
+        # 不是解析失敗;個人賽照樣要帶得到姓名,所以只排除團體賽、不整場放行。
+        if t.get("bracketSource"):
+            played = [m for m in played if m.get("HeadGroup") != "團體"]
         named = sum(1 for m in played for si in (m.get("scoreinfo") or [])
                     if (si.get("memberA") or "").strip() or (si.get("memberB") or "").strip())
         if played and not named:
