@@ -46,6 +46,7 @@ import argparse
 import hashlib
 import json
 import re
+import statistics
 import sys
 import urllib.parse
 import urllib.request
@@ -533,8 +534,25 @@ def parse_page(p):
         cand = [w for w in rows_all if not QOUT.match(w[4]) and not SEED.fullmatch(w[4])
                 and id(w) not in bye_nums and w[4] != "bye"]
         byes = [w for w in cand if w[4] == "Bye"]
-        cl = [c for c in clusters([round(w[0]) for w in cand], 12)
-              if len(c) >= max(3, len(seats) * 0.25)]
+        wcl = []
+        for w in sorted(cand, key=lambda w: round(w[0])):
+            if wcl and round(w[0]) - round(wcl[-1][-1][0]) <= 12:
+                wcl[-1].append(w)
+            else:
+                wcl.append([w])
+        wcl = [c for c in wcl if len(c) >= max(3, len(seats) * 0.25)]
+        # 單位欄是**靠右對齊**的:起點隨校名長短散開,中間缺了某些長度就斷成兩群
+        # (338839 p94 短校名從 122 起、小字長校名「亞柏高雄市前鎮區民權國小」從 94.7 起),
+        # 再取「第二群」會把單位欄當成姓名欄。相鄰兩群右緣對得上 = 同一欄,併起來。
+        # 姓名欄靠左對齊、右緣隨字數變,兩個姓名欄(全大運區賽)右緣也不會對得上。
+        merged = []
+        for c in wcl:
+            if merged and abs(statistics.median(w[2] for w in c)
+                              - statistics.median(w[2] for w in merged[-1])) <= 3:
+                merged[-1] = merged[-1] + c
+            else:
+                merged.append(c)
+        cl = [sorted(round(w[0]) for w in c) for c in merged]
         # 「Bye」通常印在姓名欄;但全大運區賽的舊範本把它印在**單位欄**(姓名欄在更右邊),
         # 照 Bye 定起點會把單位與姓名黏成「靜宜大學陳銘德」。Bye 落在最右一群的左邊才改用分群。
         if byes and not (len(cl) >= 2 and min(w[0] for w in byes) < min(cl[-1]) - 6):

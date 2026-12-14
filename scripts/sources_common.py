@@ -189,6 +189,11 @@ def group_keys(t):
     """賽事的組別集合(名次與競賽組別合起來看,只有其一的賽事也能比對)。"""
     keys = {norm_group_key(s.get("group")) for s in (t.get("standings") or [])}
     keys |= {norm_group_key(g.get("name")) for g in (t.get("groups") or [])}
+    # 開打前的 LAPGO 賽事 groups[] 是空的,組別只在賽程/籤表裡。不收的話它跟 mylivescore
+    # 那份(開打前就有整份對戰表)Jaccard = 0,兩張卡片並存到比賽打完
+    # (2026-12-14 357719 × lapgo-117 高雄李寧力羽美新手盃,41 組逐字相同)。
+    keys |= {norm_group_key(s.get("group")) for s in (t.get("schedule") or [])}
+    keys |= {norm_group_key(d.get("group")) for d in (t.get("draws") or [])}
     return {k for k in keys if k}
 
 

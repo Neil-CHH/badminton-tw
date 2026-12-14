@@ -522,6 +522,13 @@ def scrape_tournament(api, info, status_key, existing):
 
         # 名次:PDF 匯入的名次優先保留,只更新 derived 部分(優先序見 sources_common)
         record["standings"] = merge_standings(record["standings"], derive_standings(schedule))
+    elif (existing or {}).get("bracketSource"):
+        # 比分沿用既有的(API 回空)→ 那些比分是 parse_bracket_pdf 從籤表本解出來的,
+        # 標記要跟著留下。漏掉的話 parse_bracket_pdf 會把它當成「有 API 比分、沒有
+        # bracketSource」而跳過,之後官方每天換新版都跟不上(2026-12-14 338839 實例:
+        # 停在 12/09 版)。API 真的回了比分時不帶:比分已換成 API 的,留著舊標記會讓
+        # 籤表本反過來蓋掉 API 比分。
+        record["bracketSource"] = existing["bracketSource"]
 
     return record
 
