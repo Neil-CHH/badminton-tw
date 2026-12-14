@@ -134,6 +134,10 @@ def fetch_pdf(openid, url):
 
 def result_pdf_url(t):
     for d in t.get("documents") or []:
+        # dedupe 從重複的另一份搬來的文件(carriedFrom)不讀:LAPGO 公告的「成績結果」是
+        # Google Drive 連結、版面也不是總成績表;這場自己的成績 PDF 才是名次的依據。
+        if d.get("carriedFrom"):
+            continue
         if any(k in (d.get("title") or "") for k in RESULT_KEYWORDS):
             return d.get("url"), d.get("title")
     return None, None

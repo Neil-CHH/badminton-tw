@@ -3,7 +3,9 @@
 
 用法:
     python scripts/dedupe.py --dry-run   # 只看判定結果,不動檔(建議先跑)
-    python scripts/dedupe.py             # 刪除 shadow 檔並寫入 duplicates.json
+    python scripts/dedupe.py             # 處理重複並寫入 duplicates.json
+    python scripts/dedupe.py --restore   # 把暫定的 shadow 搬回賽事目錄給爬蟲更新(update_all 開頭)
+    python scripts/dedupe.py --reopen lapgo-45,lapgo-60   # 把已定案的配對改回暫定,下次月更重抓重比
 
 為什麼需要:rebuild_index 以 openid 為唯一鍵逐檔累加,重複賽事會讓列表出現兩張卡、
 選手/單位的參賽場次與勝負獲獎全部翻倍。
@@ -18,29 +20,41 @@
      照著配會配錯對象並漏掉真正的 lapgo-74。任一側算不出區間 → 判定為不重複。
   4. 組別集合 Jaccard >= GROUP_JACCARD
 
-保留 SOURCE_PRIORITY 高的那份(mylivescore 最優先);刪除前還要通過支配性檢查
-(dominates):shadow 不能有任何 canonical 缺少的東西,否則只警告不動檔。
-刪除前把 shadow 多出來的東西搬進 canonical(absorb_shadow,2026-10 使用者決定
-「框架以 mylivescore 為主,但 LAPGO 有更多資料就保留」),規則只有一條:
-  - 逐場比分/組別:只用 canonical,絕不混(混了選手勝負翻倍)—— dominates 擋
+保留**資訊多**的那份(info_score,2026-12-14 使用者決定「以資訊多的網站為主」,
+取代先前的「mylivescore 為主」),依序比:查得到的人數 → 名次權威度 → 已打完場次 →
+公告文件數;新配對平手才看 SOURCE_PRIORITY,已登錄的配對平手維持現狀(不來回換邊)。
+實測(2026-12-14)12 組既有配對照這個順序比,mylivescore 全數勝出 —— lapgo 的比分與人數
+沒有多,名次多半只有推導;lapgo 只贏在公告文件,那些照下面的規則搬過來。
+
+資訊量會隨時間變(開打前 mylivescore 有整份對戰表、賽後 LAPGO 才出官方成績總表),
+所以**賽事結束未滿 FOLLOW_DAYS 天的配對是暫定的**(provisional):shadow 不刪,搬到
+scripts/shadows/;月更開頭 --restore 搬回賽事目錄讓爬蟲照常更新,這裡再比一次,
+另一份變多就換邊。過了追蹤期才刪檔、封鎖(爬蟲不再抓)。換邊後舊 openid 的網址由
+rebuild_index 輸出的 aliases.json 轉到新的那份。
+
+刪除前還要通過支配性檢查(dominates):shadow 不能有 canonical 完全沒有的組別
+(那些組的比分與名次無處可搬),否則只警告不動檔。
+shadow 多出來的東西搬進 canonical(absorb_shadow):
+  - 逐場比分/組別:只用 canonical,絕不混(混了選手勝負翻倍)
   - 單值欄位(報名日期、圖片、場地):canonical 是空值才用 shadow 的(carry_fields)
   - 事實清單(參賽名單、公告文件):聯集(carry_entries / carry_fields)
-  - 名次:照 merge_standings 既有優先序;shadow 較優時 dominates 擋下交給 --merge
+  - 名次:shadow 某組的來源比較權威(官方總表/PDF/圖片)時,整組換成 shadow 的(carry_standings)
   - shadow 的 schedule 不搬:canonical 有比分就是重複內容
 補了什麼記在 canonical 的 supplementedFrom;月更不洗掉靠 sources_common.keep_existing_values。
 """
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from difflib import SequenceMatcher
 from itertools import combinations
 from pathlib import Path
 
 from rebuild_index import base_group, split_members
-from sources_common import (blocked_openids, best_standing_source, effective_dates,
+from sources_common import (best_standing_source, effective_dates,
                             group_keys, load_duplicates, match_date_range, merge_standings,
                             is_blank, FILL_FIELDS, norm_group_key, norm_tourn_name,
-                            save_duplicates, source_of, source_priority, year_tokens)
+                            save_duplicates, shadow_openids, source_of, source_priority,
+                            standings_rank, year_tokens, SHADOW_DIR)
 
 ROOT = Path(__file__).resolve().parent.parent
 TOURN_DIR = ROOT / "docs" / "data" / "tournaments"
@@ -54,6 +68,9 @@ AWARD_MIN = 4
 # 斷路器:單次刪除上限。規則若因來源改版而退化,寧可整批中止也不要無聲掃掉整站。
 BREAKER_MIN = 3
 BREAKER_PCT = 0.03
+# 賽事結束後還要追蹤幾天(期間 shadow 暫存、每月重比):LAPGO 的官方成績總表、
+# mylivescore 的總成績 PDF 都是賽後才補,同 parse_bracket_pdf / scrape_lapgo 的 60 天。
+FOLLOW_DAYS = 60
 
 
 def load_all():
@@ -89,6 +106,49 @@ def award_triples(t):
     return out
 
 
+def people_of(t):
+    """這份資料裡查得到的人:比分(含已排點未打的場次)、參賽名單、名次的姓名聯集。"""
+    out = set()
+    for m in t.get("matches") or []:
+        for si in m.get("scoreinfo") or []:
+            for k in ("memberA", "memberB"):
+                out.update(n.strip() for n in split_members(si.get(k) or "") if n.strip())
+    for row in list(t.get("entries") or []) + list(t.get("standings") or []):
+        for raw in row.get("members") or []:
+            out.update(n.strip() for n in split_members(raw or "") if n.strip())
+    return out
+
+
+def info_score(t):
+    """資訊量,依序比(tuple 直接比大小):查得到的人數 → 名次權威度 → 已打完場次 → 公告文件數。
+
+    順序照專案的決策準則:先看「這份能讓多少人查得到」;名次權威度是各組最佳名次來源的
+    優先度加總(覆蓋的組多、來源越權威越高);比分與文件排在後面。
+    """
+    played = sum(1 for m in t.get("matches") or [] if m.get("winner") or m.get("Asidescore"))
+    return (len(people_of(t)), sum(best_standing_source(t).values()), played,
+            len(t.get("documents") or []))
+
+
+def fmt_score(sc):
+    return f"人 {sc[0]}/名次 {sc[1]}/場 {sc[2]}/文件 {sc[3]}"
+
+
+def in_window(*tours):
+    """配對還在追蹤期(任一份沒有結束日期,或最晚的結束日期未滿 FOLLOW_DAYS 天)。"""
+    ends = []
+    for t in tours:
+        ds, de = effective_dates(t)
+        if not (de or ds):
+            return True
+        ends.append(de or ds)
+    try:
+        last = date.fromisoformat(max(ends))
+    except ValueError:
+        return True
+    return date.today() <= last + timedelta(days=FOLLOW_DAYS)
+
+
 def _declared_range(t):
     ds, de = effective_dates(t)
     return (ds, de or ds) if ds else None
@@ -117,23 +177,41 @@ def is_pair(a, b, cross_source_only=True):
 
 
 def dominates(canonical, shadow):
-    """canonical 是否完全涵蓋 shadow。回傳 (可安全刪除, 不能刪的理由)。
+    """shadow 能不能併進 canonical。回傳 (可以, 不行的理由)。
 
+    只剩一條:shadow 不能有 canonical 完全沒有的組別 —— 那些組的比分無處可搬
+    (比分不混用),名次也對不到 canonical 的組名。
+    「shadow 場次較多」「shadow 名次較權威」以前也會擋,2026-12-14 改成資訊量決定
+    誰是 canonical(info_score)、較權威的名次由 carry_standings 整組搬過來,不再擋。
     刻意不比對名次「逐列」內容:canonical 有 pdf 名次而 shadow 只有 derived 時,
-    兩邊逐列本來就不同(307030 的名次列 Jaccard 只有 0.78),
-    那正是 canonical 較優的證據,拿來當門檻反而會擋掉正確判定。
+    兩邊逐列本來就不同(307030 的名次列 Jaccard 只有 0.78)。
     """
-    if shadow["_matches"] > canonical["_matches"]:
-        return False, f"shadow 場次較多({shadow['_matches']} > {canonical['_matches']})"
     extra = shadow["_groups"] - canonical["_groups"]
     if extra:
         return False, f"shadow 獨有組別 {sorted(extra)[:3]}"
-    can_best = best_standing_source(canonical)
-    for g, prio in best_standing_source(shadow).items():
-        if prio > can_best.get(g, 0):
-            return False, f"shadow 組別「{g}」的名次來源優先度較高"
-    # shadow 獨有的參賽名單/單值欄位/文件不擋:刪檔前由 absorb_shadow 搬進 canonical
     return True, ""
+
+
+def _canonical_group_names(canonical):
+    names = {}
+    for g in canonical.get("groups") or []:
+        names.setdefault(norm_group_key(g.get("name")), base_group(g.get("name")))
+    for s in canonical.get("standings") or []:
+        names.setdefault(norm_group_key(s.get("group")), base_group(s.get("group")))
+    return names
+
+
+def carry_standings(canonical, shadow):
+    """shadow 名次來源比 canonical 權威的組(官方總表/PDF/圖片 vs 推導或沒有),
+    回傳那些組的名次列,組名換成 canonical 的寫法(否則同一組兩套名次並存、獲獎翻倍)。
+    推導名次不搬:那是 shadow 比分算出來的,比分不混用,名次也不該混。"""
+    names = _canonical_group_names(canonical)
+    can_best = best_standing_source(canonical)
+    better = {g for g, prio in best_standing_source(shadow).items()
+              if prio > standings_rank("derived") and prio > can_best.get(g, 0) and g in names}
+    return [{**s, "group": names[norm_group_key(s.get("group"))]}
+            for s in shadow.get("standings") or []
+            if norm_group_key(s.get("group")) in better]
 
 
 def carry_entries(canonical, shadow):
@@ -148,11 +226,7 @@ def carry_entries(canonical, shadow):
     組別在 dominates 已確認是 canonical 的子集,組名換成 canonical 的寫法,
     前端與索引才會把它們跟比分歸在同一組。
     """
-    names = {}
-    for g in canonical.get("groups") or []:
-        names.setdefault(norm_group_key(g.get("name")), base_group(g.get("name")))
-    for s in canonical.get("standings") or []:
-        names.setdefault(norm_group_key(s.get("group")), base_group(s.get("group")))
+    names = _canonical_group_names(canonical)
     have = {(norm_group_key(e.get("group")), tuple(sorted(e.get("members") or [])))
             for e in canonical.get("entries") or []}
     out = []
@@ -190,9 +264,13 @@ def absorb_shadow(shadow, canonical_path):
     can = json.loads(canonical_path.read_text(encoding="utf-8"))
     entries = carry_entries(can, shadow)
     fields, docs = carry_fields(can, shadow)
-    if not (entries or fields or docs):
+    stands = carry_standings(can, shadow)
+    if not (entries or fields or docs or stands):
         return []
     what = []
+    if stands:
+        can["standings"] = merge_standings(can.get("standings") or [], stands)
+        what.append(f"名次 {len({s['group'] for s in stands})} 組")
     if entries:
         can["entries"] = (can.get("entries") or []) + entries
         if can.get("entriesCoverage") is None and shadow.get("entriesCoverage") is not None:
@@ -207,23 +285,109 @@ def absorb_shadow(shadow, canonical_path):
     sup = can.setdefault("supplementedFrom", {})
     sup[shadow["openid"]] = sorted(set(sup.get(shadow["openid"], []))
                                    | ({"entries"} if entries else set())
+                                   | ({"standings"} if stands else set())
                                    | set(fields) | ({"documents"} if docs else set()))
     canonical_path.write_text(json.dumps(can, ensure_ascii=False, separators=(",", ":")),
                               encoding="utf-8")
     return what
 
 
+def pick(a, b):
+    """新配對:資訊多的當 canonical,平手看來源優先序。回傳 (canonical, shadow)。"""
+    ka = (info_score(a), source_priority(a))
+    kb = (info_score(b), source_priority(b))
+    return (a, b) if ka >= kb else (b, a)
+
+
 def detect(tours):
-    """回傳 (可刪除的 pair, 需人工確認的 pair)。"""
+    """回傳 (可處理的新 pair, 需人工確認的 pair)。已登錄的配對由 settle() 處理,這裡跳過。"""
+    registered = {frozenset((str(p.get("canonical")), str(p.get("shadow"))))
+                  for p in load_duplicates()}
+    shadows = shadow_openids()
     deletable, review = [], []
     for a, b in combinations(tours, 2):
+        if (a["openid"] in shadows or b["openid"] in shadows
+                or frozenset((a["openid"], b["openid"])) in registered):
+            continue
         ok, ratio, gj = is_pair(a, b)
         if not ok:
             continue
-        canonical, shadow = (a, b) if source_priority(a) >= source_priority(b) else (b, a)
+        canonical, shadow = pick(a, b)
         safe, why = dominates(canonical, shadow)
         (deletable if safe else review).append((canonical, shadow, ratio, gj, why))
     return deletable, review
+
+
+def retire(openid, provisional):
+    """把輸掉的那份移出賽事目錄:暫定的搬到 SHADOW_DIR(下次月更再搬回來重比),定案的刪掉。"""
+    src = TOURN_DIR / f"{openid}.json"
+    keep = SHADOW_DIR / f"{openid}.json"
+    if provisional:
+        SHADOW_DIR.mkdir(parents=True, exist_ok=True)
+        if src.exists():
+            src.replace(keep)
+    else:
+        src.unlink(missing_ok=True)
+        keep.unlink(missing_ok=True)
+
+
+def restore_shadows():
+    """月更開頭:暫定的 shadow 搬回賽事目錄,讓爬蟲/PDF 解析照常更新它,dedupe 再比一次。"""
+    n = 0
+    for pr in load_duplicates():
+        if not pr.get("provisional"):
+            continue
+        keep = SHADOW_DIR / f"{pr['shadow']}.json"
+        dst = TOURN_DIR / f"{pr['shadow']}.json"
+        if not keep.exists():
+            continue                    # 剛 --reopen、還沒抓過:爬蟲會當新賽事抓回來
+        if dst.exists():
+            # 單獨跑爬蟲已經抓回一份新的 → 以新的為準
+            keep.unlink()
+            continue
+        keep.replace(dst)
+        n += 1
+    print(f"搬回暫定的重複賽事 {n} 場(爬蟲照常更新,dedupe 會重新比較)")
+    return 0
+
+
+def settle(pairs, dry=False):
+    """已登錄的配對:兩份都在賽事目錄時重新比較,資訊多的留下(平手維持現狀),
+    輸的那份照追蹤期搬走或刪掉。回傳有變動的配對數。"""
+    changed = 0
+    for pr in pairs:
+        can_id, sh_id = str(pr.get("canonical")), str(pr.get("shadow"))
+        cp, sp = TOURN_DIR / f"{can_id}.json", TOURN_DIR / f"{sh_id}.json"
+        if not sp.exists():
+            continue                    # 定案的(已刪)或暫定但這次沒搬回來的
+        if not cp.exists():
+            print(f"  [警告] {can_id} 找不到,{sh_id} 留在賽事目錄等人工處理")
+            continue
+        can = json.loads(cp.read_text(encoding="utf-8"))
+        sh = json.loads(sp.read_text(encoding="utf-8"))
+        sc_can, sc_sh = info_score(can), info_score(sh)
+        swap = sc_sh > sc_can
+        win, lose = (sh, can) if swap else (can, sh)
+        provisional = in_window(can, sh)
+        verdict = "換邊" if swap else "維持"
+        state = "暫定" if provisional else "定案(刪檔、封鎖)"
+        print(f"  [{verdict}] {win['openid']} ← {lose['openid']}  {state}  "
+              f"{fmt_score(info_score(win))} vs {fmt_score(info_score(lose))}  {can.get('name', '')[:28]}")
+        if dry:
+            continue
+        what = absorb_shadow(lose, TOURN_DIR / f"{win['openid']}.json")
+        if what:
+            print(f"      併入 {lose['openid']} 的{'、'.join(what)}")
+        if swap:
+            pr.setdefault("swaps", []).append({"date": date.today().isoformat(),
+                                               "from": can_id, "to": sh_id})
+            pr["canonical"], pr["shadow"] = sh_id, can_id
+            pr["shadowUrl"] = lose.get("sourceUrl") or ""
+        pr["provisional"] = provisional
+        pr["evaluated"] = date.today().isoformat()
+        retire(lose["openid"], provisional)
+        changed += 1
+    return changed
 
 
 def award_overlap_candidates(tours):
@@ -236,7 +400,7 @@ def award_overlap_candidates(tours):
     shadow 帶著更權威的名次(630550 是 pdf、628963 是 derived),都需要人工判斷怎麼併。
     """
     out = []
-    known = blocked_openids()
+    known = shadow_openids()
     for a, b in combinations(tours, 2):
         if a["openid"] in known or b["openid"] in known:
             continue
@@ -298,14 +462,31 @@ def merge_and_drop(shadow_id, canonical_id, dry=False):
     if what:
         print(f"{canonical_id} 併入 {shadow_id} 的{'、'.join(what)}")
     pairs = load_duplicates()
-    if shadow_id not in blocked_openids():
+    provisional = in_window(can, sh)
+    if shadow_id not in shadow_openids():
         pairs.append({"canonical": canonical_id, "shadow": shadow_id,
                       "name": can.get("name", ""), "shadowUrl": sh.get("sourceUrl") or "",
-                      "detected": date.today().isoformat(),
-                      "note": "同來源重複,由獲獎內容比對判定;shadow 的 pdf 名次已併入 canonical"})
+                      "detected": date.today().isoformat(), "provisional": provisional,
+                      "note": "人工確認後 --merge;shadow 的名次已併入 canonical"})
     save_duplicates(pairs)
-    sp.unlink(missing_ok=True)
-    print(f"已刪除 {sp.name} 並登錄至 duplicates.json。接著跑 rebuild_index.py。")
+    retire(shadow_id, provisional)
+    print(f"已{'暫存' if provisional else '刪除'} {sp.name} 並登錄至 duplicates.json。"
+          "接著跑 rebuild_index.py。")
+    return 0
+
+
+def reopen(ids):
+    """已定案的配對改回暫定:爬蟲不再封鎖,下次月更把 shadow 重抓回來、重新比較一次,
+    過了追蹤期的會在比完、搬完東西後再度定案。改了判定規則、想讓舊配對照新規則重比時用。"""
+    pairs = load_duplicates()
+    want = None if ids == "all" else {x.strip() for x in ids.split(",") if x.strip()}
+    hit = [p for p in pairs if want is None or str(p.get("shadow")) in want]
+    for p in hit:
+        p["provisional"] = True
+    save_duplicates(pairs)
+    print(f"改回暫定 {len(hit)} 組:{', '.join(str(p['shadow']) for p in hit)}")
+    print("接著讓爬蟲把 shadow 抓回來(update_all,或 scrape_lapgo.py --only ... --no-index),"
+          "再跑 dedupe.py。")
     return 0
 
 
@@ -317,12 +498,26 @@ def main():
             print("用法:python scripts/dedupe.py --merge <shadow openid> <canonical openid>")
             return 1
         return merge_and_drop(sys.argv[i + 1], sys.argv[i + 2], dry)
+    if "--restore" in sys.argv:
+        return restore_shadows()
+    if "--reopen" in sys.argv:
+        i = sys.argv.index("--reopen")
+        if len(sys.argv) < i + 2:
+            print("用法:python scripts/dedupe.py --reopen <shadow openid,…|all>")
+            return 1
+        return reopen(sys.argv[i + 1])
+
+    pairs = load_duplicates()
+    print(f"已登錄重複 {len(pairs)} 組(暫定 {sum(1 for p in pairs if p.get('provisional'))} 組)")
+    if any((TOURN_DIR / f"{p.get('shadow')}.json").exists() for p in pairs):
+        print("\n== 已登錄的配對重新比較 ==")
+        if settle(pairs, dry) and not dry:
+            save_duplicates(pairs)
 
     tours = load_all()
-    known = blocked_openids()
     deletable, review = detect(tours)
 
-    print(f"掃描 {len(tours)} 場賽事,已登錄重複 {len(known)} 組")
+    print(f"\n掃描 {len(tours)} 場賽事")
 
     aw = award_overlap_candidates(tours)
     if aw:
@@ -332,9 +527,8 @@ def main():
                   f"相同獲獎 {inter} 筆/重疊 {ratio:.2f}")
             print(f"      {a['name'][:38]}  {a['_range']}  比分 {a['_matches']}")
             print(f"      {b['name'][:38]}  {b['_range']}  比分 {b['_matches']}")
-            # 建議留比分多的那份當 canonical(同來源時 source_priority 分不出高下)
-            can, sh = sorted((a, b), key=lambda t: (t["_matches"], source_priority(t)),
-                             reverse=True)
+            # 建議留資訊多的那份當 canonical(同 pick)
+            can, sh = pick(a, b)
             print(f"      → 確認是同一場後:python scripts/dedupe.py --merge "
                   f"{sh['openid']} {can['openid']}")
 
@@ -348,15 +542,18 @@ def main():
         print("\n沒有新的重複賽事。")
         return 0
 
-    print(f"\n== 判定為重複({len(deletable)} 組)==")
-    print("  保留 openid  來源         場次  ←  刪除 openid  場次   相似度 組別  賽名")
+    print(f"\n== 判定為重複({len(deletable)} 組,資訊多的留下)==")
+    print("  保留 openid  來源        ←  移除 openid  來源         相似度 組別  賽名")
     for can, sh, ratio, gj, _ in sorted(deletable, key=lambda d: d[0]["openid"]):
-        print(f"  {can['openid']:<12} {can['_src']:<12} {can['_matches']:>5}  ←  "
-              f"{sh['openid']:<12} {sh['_matches']:>5}   {ratio:.2f}  {gj:.2f}  "
-              f"{can['name'][:34]}")
+        print(f"  {can['openid']:<12} {can['_src']:<11} ←  {sh['openid']:<12} {sh['_src']:<11}  "
+              f"{ratio:.2f}  {gj:.2f}  {can['name'][:34]}")
+        print(f"      資訊量 {fmt_score(info_score(can))} vs {fmt_score(info_score(sh))}"
+              f"  → {'暫定(shadow 暫存、每月重比)' if in_window(can, sh) else '定案(刪檔、封鎖)'}")
         n = len(carry_entries(can, sh))
         fields, docs = carry_fields(can, sh)
-        what = ([f"參賽名單 {n} 筆"] if n else []) + (["/".join(fields)] if fields else [])             + ([f"文件 {len(docs)} 份"] if docs else [])
+        ns = len({x["group"] for x in carry_standings(can, sh)})
+        what = ([f"參賽名單 {n} 筆"] if n else []) + ([f"名次 {ns} 組"] if ns else []) \
+            + (["/".join(fields)] if fields else []) + ([f"文件 {len(docs)} 份"] if docs else [])
         if what:
             print(f"      併入 shadow 的{'、'.join(what)}")
 
@@ -373,22 +570,23 @@ def main():
     pairs = load_duplicates()
     today = date.today().isoformat()
     for can, sh, _, _, _ in deletable:
-        # 已登錄的不重複寫入(檔案被 git checkout 救回時會再走到這裡)
         what = absorb_shadow(sh, can["_path"])
-        if sh["openid"] not in known:
-            pair = {
-                "canonical": can["openid"],
-                "shadow": sh["openid"],
-                "name": can.get("name", ""),
-                "shadowUrl": sh.get("sourceUrl") or "",
-                "detected": today,
-            }
-            if what:
-                pair["note"] = f"shadow 的{'、'.join(what)}已併入 canonical"
-            pairs.append(pair)
-        sh["_path"].unlink(missing_ok=True)
+        provisional = in_window(can, sh)
+        pair = {
+            "canonical": can["openid"],
+            "shadow": sh["openid"],
+            "name": can.get("name", ""),
+            "shadowUrl": sh.get("sourceUrl") or "",
+            "detected": today,
+            "provisional": provisional,
+        }
+        if what:
+            pair["note"] = f"shadow 的{'、'.join(what)}已併入 canonical"
+        pairs.append(pair)
+        retire(sh["openid"], provisional)
     save_duplicates(pairs)
-    print(f"\n已刪除 {len(deletable)} 個重複賽事檔,並登錄至 scripts/duplicates.json。")
+    print(f"\n已處理 {len(deletable)} 組重複賽事(暫定的 shadow 移到 scripts/shadows/、其餘刪檔),"
+          "並登錄至 scripts/duplicates.json。")
     print("接著跑 python scripts/rebuild_index.py 重建索引。")
     return 0
 

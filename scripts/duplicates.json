@@ -1,5 +1,5 @@
 {
-  "_note": "自動偵測的跨來源重複賽事(見 scripts/dedupe.py)。shadow 檔已刪除,爬蟲會跳過不再抓取;需要復原時可由 git 歷史取回。",
+  "_note": "自動偵測的跨來源重複賽事(見 scripts/dedupe.py),canonical 是資訊多的那份。provisional=true 的 shadow 暫存在 scripts/shadows/、每次月更重新比較;其餘 shadow 檔已刪除,爬蟲會跳過不再抓取,需要復原時可由 git 歷史取回。",
   "pairs": [
     {
       "canonical": "628963",
@@ -14,7 +14,9 @@
       "shadow": "lapgo-111",
       "name": "2026未來之星國際羽球錦標賽(台中站)",
       "shadowUrl": "https://lapgo.com.tw/web/futurestar202602",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "357719",
@@ -22,7 +24,9 @@
       "name": "2026年高雄李寧力羽美新手盃分級分齡羽球公開賽",
       "shadowUrl": "https://lapgo.com.tw/web/kaohsiung202602",
       "detected": "2026-12-14",
-      "note": "shadow 的registerStart/registerEnd/image、文件 3 份已併入 canonical"
+      "note": "shadow 的registerStart/registerEnd/image、文件 3 份已併入 canonical",
+      "provisional": true,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "337676",
@@ -30,7 +34,9 @@
       "name": "2026第三屆國際福爾摩沙盃羽球錦標賽",
       "shadowUrl": "https://lapgo.com.tw/web/formosa2026",
       "detected": "2026-10-09",
-      "note": "shadow 的參賽名單 1878 筆已併入 canonical"
+      "note": "shadow 的參賽名單 1878 筆已併入 canonical",
+      "provisional": true,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "343511",
@@ -38,63 +44,81 @@
       "name": "2026第14屆全國EMBA校際盃羽球賽",
       "shadowUrl": "https://lapgo.com.tw/web/emba2026",
       "detected": "2026-10-21",
-      "note": "跨來源重複(賽名、日期全同),組別切法不同(Jaccard 0.27)自動判定沒抓到;人工確認後 --merge,LAPGO 名單/報名日期/公告已搬進 canonical"
+      "note": "跨來源重複(賽名、日期全同),組別切法不同(Jaccard 0.27)自動判定沒抓到;人工確認後 --merge,LAPGO 名單/報名日期/公告已搬進 canonical",
+      "provisional": true,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "596098",
       "shadow": "lapgo-45",
       "name": "114年新竹市長盃羽球錦標賽",
       "shadowUrl": "https://lapgo.com.tw/web/hcbad114002",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "258178",
       "shadow": "lapgo-60",
       "name": "2025年高雄李寧力羽美盃分級分齡羽球公開賽",
       "shadowUrl": "https://lapgo.com.tw/web/kaohsiung202501",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "291714",
       "shadow": "lapgo-62",
       "name": "2025第二屆國際福爾摩沙盃羽球錦標賽",
       "shadowUrl": "https://lapgo.com.tw/web/formosa2025",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "305923",
       "shadow": "lapgo-63",
       "name": "2025風城盃全國羽球挑戰賽",
       "shadowUrl": "https://lapgo.com.tw/web/hcbad114005",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "307030",
       "shadow": "lapgo-70",
       "name": "2025彰化大佛盃全國羽球觀光錦標賽",
       "shadowUrl": "https://lapgo.com.tw/web/buddhacup2025",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "357718",
       "shadow": "lapgo-74",
       "name": "2025年高雄李寧力羽美新手盃分級分齡羽球公開賽",
       "shadowUrl": "https://lapgo.com.tw/web/kaohsiung202502",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "656215",
       "shadow": "lapgo-87",
       "name": "2026未來之星國際羽球錦標賽(高雄站)",
       "shadowUrl": "https://lapgo.com.tw/web/futurestar202601",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     },
     {
       "canonical": "252119",
       "shadow": "lapgo-98",
       "name": "2026年高雄李寧力羽美盃分級分齡羽球公開賽",
       "shadowUrl": "https://lapgo.com.tw/web/kaohsiung202601",
-      "detected": "2026-08-21"
+      "detected": "2026-08-21",
+      "provisional": false,
+      "evaluated": "2026-12-14"
     }
   ]
 }

@@ -458,7 +458,21 @@ function render() {
 
 async function init() {
   renderNav("matches");
-  T = await loadJSON(`tournaments/${oid}.json`);
+  try {
+    T = await loadJSON(`tournaments/${oid}.json`);
+  } catch (e) {
+    /* 跨來源重複的賽事只留資訊多的那份,而且會隨資料多寡換邊(scripts/dedupe.py)。
+       舊網址(書籤、分享出去的連結)查 aliases.json 轉到現在的那份。 */
+    const aliases = await loadJSON("aliases.json").catch(() => ({}));
+    const to = aliases[oid];
+    if (to && to !== oid) {
+      const p = new URLSearchParams(location.search);
+      p.set("id", to);
+      location.replace(`${location.pathname}?${p}`);
+      return;
+    }
+    throw e;
+  }
   render();
 }
 init().catch(e => document.getElementById("out").innerHTML =

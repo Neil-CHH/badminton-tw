@@ -150,10 +150,13 @@ def effective_dates(t):
 
 
 # ---------- 跨來源去重 ----------
-# 同一場真實賽事被兩個平台各收一次時,只留 SOURCE_PRIORITY 高的那一份,
-# 另一份(shadow)刪檔並記進 duplicates.json,爬蟲之後不再抓。判定規則見 dedupe.py。
+# 同一場真實賽事被兩個平台各收一次時,只留資訊多的那一份(dedupe.info_score),
+# 另一份(shadow)記進 duplicates.json。判定規則見 dedupe.py。
+# 賽事結束未滿 60 天的配對是「暫定」(provisional):shadow 移到 SHADOW_DIR、爬蟲照抓,
+# 每次月更重新比較,另一份變多就換邊;過了追蹤期才刪檔並封鎖,爬蟲之後不再抓。
 
 DUPLICATES_PATH = Path(__file__).resolve().parent / "duplicates.json"
+SHADOW_DIR = Path(__file__).resolve().parent / "shadows"
 
 _PUNCT_RE = re.compile(r"[\s\-_·．・,，、.。/\\:：;；!！?？+*&\"'’]")
 _BRACKET_RE = re.compile(r"[「」『』（）()\[\]【】〈〉<>{}]")
@@ -215,14 +218,29 @@ def load_duplicates():
 
 
 def blocked_openids():
-    """爬蟲阻擋清單:這些 openid 已判定為重複並刪檔,不要再抓也不要進索引。"""
+    """爬蟲阻擋清單:已定案(過了追蹤期)的 shadow,不要再抓。
+
+    暫定(provisional)的 shadow 不在這裡 —— 爬蟲要照抓,dedupe 才能每月重新比較
+    兩份誰的資訊多。進不進索引另由 shadow_openids() 決定。
+    """
+    return {str(p["shadow"]) for p in load_duplicates()
+            if p.get("shadow") and not p.get("provisional")}
+
+
+def shadow_openids():
+    """所有登錄為 shadow 的 openid(暫定 + 定案):一律不進索引。
+
+    暫定的 shadow 平常放在 SHADOW_DIR,月更開頭才搬回賽事目錄給爬蟲更新、dedupe 比完
+    再搬走;中途失敗或單獨跑某支爬蟲時檔案可能還在賽事目錄,索引這道擋著才不會出現兩張卡。
+    """
     return {str(p["shadow"]) for p in load_duplicates() if p.get("shadow")}
 
 
 def save_duplicates(pairs):
     DUPLICATES_PATH.write_text(json.dumps({
-        "_note": "自動偵測的跨來源重複賽事(見 scripts/dedupe.py)。"
-                 "shadow 檔已刪除,爬蟲會跳過不再抓取;需要復原時可由 git 歷史取回。",
+        "_note": "自動偵測的跨來源重複賽事(見 scripts/dedupe.py),canonical 是資訊多的那份。"
+                 "provisional=true 的 shadow 暫存在 scripts/shadows/、每次月更重新比較;"
+                 "其餘 shadow 檔已刪除,爬蟲會跳過不再抓取,需要復原時可由 git 歷史取回。",
         "pairs": sorted(pairs, key=lambda p: str(p.get("shadow", ""))),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

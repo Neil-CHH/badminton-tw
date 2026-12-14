@@ -70,27 +70,48 @@ mylivescore / LAPGO 公告的選手名單 PDF)。LAPGO 的抽籤結果另存 `dr
    的組名**(2026-12-14 加):開打前的 LAPGO 賽事 `groups[]` 是空的,不收的話 Jaccard = 0,
    跟開打前就有整份對戰表的 mylivescore 那份兩張卡片並存到打完(357719 × lapgo-117 41 組逐字相同)。
 
-保留 `SOURCE_PRIORITY` 高的那份(mylivescore > manual > lapgo > tsba),另一份(shadow)
-**刪檔**並登錄進 `scripts/duplicates.json`,爬蟲之後跳過不再抓。刪除前還要通過
-**支配性檢查**:shadow 不能有任何 canonical 缺少的東西(場次更多、獨有組別、名次來源更優先)
-—— 任一項不過就只警告不動檔,交給人判斷。**例外是 shadow 獨有的 `entries[]`**(2026-10 改,
-使用者決定「mylivescore 有就以 mylivescore 為主」):名單是「誰報了名」的事實、跟平台無關,
-`carry_entries` 把組名換成 canonical 的寫法搬進去再刪。起因是福爾摩沙盃 337676 × lapgo-129:
+**保留資訊多的那份**(2026-12-14 使用者決定「以資訊多的網站為主」,取代先前的
+「mylivescore 有就以 mylivescore 為主」)。`dedupe.info_score` 依序比:**查得到的人數**
+(比分含已排點未打的場次、名單、名次的姓名聯集)→ **名次權威度**(各組最佳名次來源優先度加總)
+→ **已打完場次** → **公告文件數**;新配對平手才看 `SOURCE_PRIORITY`(mylivescore > manual >
+lapgo > tsba),已登錄的配對平手維持現狀,不來回換邊。
+實測(2026-12-14)12 組既有配對照這個順序重比,**mylivescore 全數勝出**:lapgo 的比分與人數沒有多
+(只在 lapgo 的人 11 組是 0),名次多半只有推導(mylivescore 那邊有官方總成績 PDF);
+lapgo 只贏在公告文件(2025 福爾摩沙盃 11 份 vs 1 份),那些照下面的規則搬過來(10 組補了 52 份)。
+⚠️ 算人數時雙打姓名要先 `split_members` —— 推導名次的 members 是「甲/乙」整串,
+不拆會把每組雙打算成一個新的人(第一次比對就因此誤以為 lapgo 多出 50~80 人)。
+
+**資訊量會隨時間變**(開打前 mylivescore 有整份對戰表、賽後 LAPGO 才出官方成績總表),
+所以**賽事結束未滿 60 天(`FOLLOW_DAYS`)的配對是暫定的**(`duplicates.json` 的
+`provisional: true`):shadow **不刪**,搬到 `scripts/shadows/`(進版控,保留 PDF 解析來的名單等狀態);
+`update_all` 開頭 `dedupe.py --restore` 搬回賽事目錄,爬蟲與 PDF 解析照常更新它,最後 dedupe
+(`settle`)再比一次,另一份變多就**換邊**(`swaps[]` 留紀錄)。過了追蹤期才刪檔、封鎖
+(`blocked_openids` 只回傳定案的,暫定的爬蟲照抓)。索引一律排除所有 shadow
+(`shadow_openids`,單獨跑爬蟲把 shadow 抓回賽事目錄時也不會出現兩張卡)。
+換邊會讓賽事的 openid 改變 → `rebuild_index` 輸出 `data/aliases.json`(shadow → canonical),
+`tournament.html` 載不到賽事檔時查它轉址,舊書籤與分享連結不會斷。
+改了判定規則、想讓已定案的舊配對照新規則重比:`dedupe.py --reopen <shadow…|all>` 改回暫定,
+再讓爬蟲抓回來(`scrape_lapgo.py --only … --no-index`)、跑 `dedupe.py`。
+
+**支配性檢查**(`dominates`)只剩一條:shadow 不能有 canonical **完全沒有的組別**(那些組的比分
+無處可搬)—— 不過就只警告不動檔,交給人判斷。「shadow 場次較多」「名次較權威」以前也會擋,
+2026-12-14 起改由資訊量決定誰留,較權威的名次整組搬過來。
+shadow 多出來的東西由 `absorb_shadow` 搬進 canonical(源自 2026-10 福爾摩沙盃 337676 × lapgo-129:
 mylivescore 開賽前就有對戰表,但**團體賽只列隊名、隊員要開打才填**,LAPGO 名單上兩個團體組
-168 位隊員只有那邊查得到;以前這樣會整組交給人工,兩張卡片並存。
-**2026-10-20 擴大成通則**(使用者補充:「框架以 mylivescore 為主,但這是資料庫,
-LAPGO 有更多資料就保留」),`absorb_shadow` 一條規則:比分/組別只用 canonical 絕不混;
+168 位隊員只有那邊查得到;只搬名單就刪檔時,lapgo-129 的報名截止日 9/22 也跟著消失,
+前端一路顯示「報名中」):比分/組別只用 canonical 絕不混;
 單值欄位(`FILL_FIELDS`:報名日期、比賽日期、場地、圖片)canonical 是空值才用 shadow 的;
-名單與公告文件取聯集(搬來的文件帶 `source` + `carriedFrom`,fetch_docs 才不洗掉);
-名次照 `merge_standings`;shadow 的 `schedule` 不搬。補了什麼記在 canonical 的
-`supplementedFrom: {shadow: [欄位…]}`。起因同一場:只搬名單就刪檔,lapgo-129 的報名截止日
-9/22 跟著消失(mylivescore 寫 0000-00-00),前端一路顯示「報名中」。
-⚠️ **shadow 已被阻擋、不會再抓,補進來的是刪檔當下的快照**,所以爬蟲重建 record 時
+名單(`carry_entries`,組名換成 canonical 的寫法)與公告文件取聯集(搬來的文件帶 `source` +
+`carriedFrom`,fetch_docs 才不洗掉;`sync_links` 與 `parse_result_pdf.result_pdf_url` 都不讀搬來的
+文件 —— LAPGO 的「成績結果」是 Drive 連結,不可搶走這場自己的總成績 PDF);
+名次(`carry_standings`):shadow 某組是官方總表/PDF/圖片、比 canonical 那組權威時整組搬過來,
+組名換成 canonical 的寫法,**推導名次不搬**(比分不混,名次也不混);shadow 的 `schedule` 不搬。
+補了什麼記在 canonical 的 `supplementedFrom: {shadow: [欄位…]}`。
+⚠️ **定案後 shadow 不再抓,補進來的是刪檔當下的快照**,所以爬蟲重建 record 時
 不可以拿空值蓋掉它 —— `sources_common.keep_existing_values` 擋在 `write_if_changed`
 (所有爬蟲的共同出口):`FILL_FIELDS` 新值空、舊值有效就沿用,`carriedFrom` 文件與
-`supplementedFrom` 帶過去。entries 不在這裡,各爬蟲有自己的取代規則。
-shadow 之後的更新(LAPGO 賽後的官方成績總表)收不到,刻意不做 —— 不會讓任何人變得查得到。另有**斷路器**:單次要刪超過
-3% 就整批中止。**支配性檢查不可用名次逐列比對** —— canonical 有 pdf 名次時兩邊逐列本來就
+`supplementedFrom` 帶過去。entries 不在這裡,各爬蟲有自己的取代規則。另有**斷路器**:單次新判定
+超過 3% 就整批中止。**支配性檢查不可用名次逐列比對** —— canonical 有 pdf 名次時兩邊逐列本來就
 不同(307030 的名次列 Jaccard 只有 0.78),那正是 canonical 較優的證據。
 
 **以獲獎內容比對(2026-08 補)**:上面那套只看賽名,有兩個結構性盲點 —— 同來源一律跳過、
@@ -127,7 +148,7 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
     Python `rebuild_index.shard_of` 與 JS `common.js shardOf` 演算法必須一致)
   - `data/tournaments/{openid}.json` 單場賽事完整資料(含逐場比分與官方文件連結)
   - 官方 PDF **不留底**(使用者決定):documents/regulation.pdf/resultPdf 都是外部 URL
-- `scripts/update_all.py` — **三來源總入口**,依序跑各 scraper、`fetch_docs`、
+- `scripts/update_all.py` — **三來源總入口**,先 `dedupe --restore` 搬回暫定的重複賽事,依序跑各 scraper、`fetch_docs`、
   **`parse_bracket_pdf --all --apply`**(2026-12 加入,要排在 parse_result_pdf 之前:
   總成績的組名對齊靠比分裡的組名)、
   **`parse_result_pdf --all --apply`**(2026-08 加入:以前不在月更裡,新到的官方成績 PDF
@@ -150,7 +171,7 @@ HeadGroup / scoreinfo[]`。沒對上不會報錯,而是**靜默產生空的選�
   (`official`);資格賽只有籤表 PDF,收 `entries[]`。**不在 update_all 裡**,新一屆才手動跑
 - `scripts/tsba_xlsx.py` — 由籤表 xlsx 抽參賽名冊與比賽日期
 - `scripts/tsba_reconcile.py` — 成績圖解析結果 × 名冊校對 → `source:"ocr"` 的 standings
-- `scripts/dedupe.py` — 跨來源重複賽事偵測與刪檔(重建索引前跑);
+- `scripts/dedupe.py` — 跨來源重複賽事偵測、依資訊量挑留哪份、暫定配對每月重比(重建索引前跑);
   登錄檔 `scripts/duplicates.json` 同時是爬蟲的阻擋清單
 - `scripts/parse_result_pdf.py` — **官方總成績紀錄 PDF → standings(source=pdf)**,
   自動解析成績總表(mylivescore 的 PDF 是可抽文字的向量表格,不必視覺判讀);
@@ -616,6 +637,7 @@ python scripts/fetch_docs.py --relink   # 不打 API,只重新同步 regulation.
 python scripts/dedupe.py --dry-run  # 看重複判定(含獲獎內容比對),不動檔
 python scripts/dedupe.py          # 刪除重複賽事檔並登錄(update_all 已內含)
 python scripts/dedupe.py --merge 630550 628963   # 先併名次再刪 shadow(人工確認後才跑)
+python scripts/dedupe.py --reopen lapgo-45,lapgo-60   # 已定案的配對改回暫定(改規則後重比用)
 python scripts/parse_result_pdf.py --openid X          # 解析官方總成績 PDF(只看報告)
 python scripts/parse_result_pdf.py --openid X --file Ref/成績總表.xlsx --apply  # 讀本地檔
 python scripts/parse_result_pdf.py --all --apply       # 全庫套用(--force 連已是 pdf 的也重跑)

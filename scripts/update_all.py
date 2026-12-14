@@ -50,6 +50,11 @@ def main():
         only = {x.strip() for x in argv[argv.index("--only") + 1].split(",") if x.strip()}
 
     results = []
+    # 暫定的重複賽事(結束未滿 60 天)shadow 平常放在 scripts/shadows/,先搬回賽事目錄,
+    # 讓爬蟲與 PDF 解析照常更新它;最後的 dedupe 再比一次誰的資訊多(會換邊)。
+    ok, dt = run("dedupe.py", ["--restore"], "暫定重複賽事搬回 (dedupe --restore)")
+    results.append(("暫定重複搬回", ok, dt))
+
     for key, label, script, supports_full in SOURCES:
         if only and key not in only:
             continue

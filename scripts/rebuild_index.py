@@ -15,7 +15,8 @@ import re
 import sys
 from pathlib import Path
 
-from sources_common import blocked_openids, effective_dates, norm_group_key, source_of
+from sources_common import (effective_dates, load_duplicates, norm_group_key, shadow_openids,
+                            source_of)
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "docs" / "data"
@@ -61,9 +62,10 @@ def _to_int(v):
 
 
 def main():
-    # 跨來源重複的 shadow 賽事檔在 dedupe.py 就已刪除,這裡是防呆:
-    # 單獨跑 rebuild(例如 PDF 匯入後)時,萬一檔案被救回也不會再度重複計入。
-    blocked = blocked_openids()
+    # 跨來源重複的 shadow 賽事檔在 dedupe.py 就已搬走/刪除,這裡是防呆:
+    # 單獨跑 rebuild(例如 PDF 匯入後)、單獨跑爬蟲把暫定的 shadow 抓回賽事目錄時,
+    # 都不會再度重複計入。暫定與定案的 shadow 一律排除。
+    blocked = shadow_openids()
     tournaments = []
     for p in sorted(TOURN_DIR.glob("*.json")):
         if p.stem in blocked:
@@ -271,6 +273,11 @@ def main():
     (DATA_DIR / "players").mkdir(exist_ok=True)
     (DATA_DIR / "units").mkdir(exist_ok=True)
     (DATA_DIR / "index.json").write_text(dump(index), encoding="utf-8")
+    # 重複賽事的舊 openid → 現在的那份。canonical 會依資訊量換邊(dedupe.py),
+    # 舊網址(書籤、分享出去的連結)由 tournament.html 讀這份轉過去。
+    aliases = {str(pr["shadow"]): str(pr["canonical"]) for pr in load_duplicates()
+               if pr.get("shadow") and pr.get("canonical")}
+    (DATA_DIR / "aliases.json").write_text(dump(aliases), encoding="utf-8")
     (DATA_DIR / "search-index-players.json").write_text(dump(search_players), encoding="utf-8")
     (DATA_DIR / "search-index-units.json").write_text(dump(search_units), encoding="utf-8")
     for i in range(SHARDS):
