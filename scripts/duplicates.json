@@ -17,6 +17,14 @@
       "detected": "2026-08-21"
     },
     {
+      "canonical": "357719",
+      "shadow": "lapgo-117",
+      "name": "2026年高雄李寧力羽美新手盃分級分齡羽球公開賽",
+      "shadowUrl": "https://lapgo.com.tw/web/kaohsiung202602",
+      "detected": "2026-12-14",
+      "note": "shadow 的registerStart/registerEnd/image、文件 3 份已併入 canonical"
+    },
+    {
       "canonical": "337676",
       "shadow": "lapgo-129",
       "name": "2026第三屆國際福爾摩沙盃羽球錦標賽",
