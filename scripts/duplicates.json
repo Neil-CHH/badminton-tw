@@ -26,7 +26,7 @@
       "detected": "2026-12-14",
       "note": "shadow 的registerStart/registerEnd/image、文件 3 份已併入 canonical",
       "provisional": true,
-      "evaluated": "2026-12-19"
+      "evaluated": "2026-12-22"
     },
     {
       "canonical": "337676",
@@ -36,7 +36,7 @@
       "detected": "2026-10-09",
       "note": "shadow 的參賽名單 1878 筆已併入 canonical",
       "provisional": true,
-      "evaluated": "2026-12-19"
+      "evaluated": "2026-12-22"
     },
     {
       "canonical": "343511",
@@ -46,7 +46,7 @@
       "detected": "2026-10-21",
       "note": "跨來源重複(賽名、日期全同),組別切法不同(Jaccard 0.27)自動判定沒抓到;人工確認後 --merge,LAPGO 名單/報名日期/公告已搬進 canonical",
       "provisional": true,
-      "evaluated": "2026-12-19"
+      "evaluated": "2026-12-22"
     },
     {
       "canonical": "596098",
